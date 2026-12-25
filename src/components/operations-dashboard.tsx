@@ -141,23 +141,37 @@ export function OperationsDashboard({
     (total, day) => total + day.packedKg,
     0,
   );
+  const previousDayPacked = productionTrend.at(-2)?.packedKg ?? 0;
+  const packedChange =
+    previousDayPacked > 0
+      ? ((data.metrics.packedTodayKg - previousDayPacked) / previousDayPacked) *
+        100
+      : null;
+  const packedChangeFoot =
+    packedChange === null
+      ? "No comparison"
+      : `${packedChange >= 0 ? "+" : ""}${packedChange.toFixed(1)}%`;
+  const highPriorityOrders = data.orders.filter((order) =>
+    ["High", "Urgent"].includes(order.priority),
+  ).length;
 
   const metrics = [
     {
       label: "Packed today",
       value: formatNumber(data.metrics.packedTodayKg),
       unit: "kg",
-      foot: "+12.4%",
-      description: "vs. previous day",
+      foot: packedChangeFoot,
+      description:
+        packedChange === null ? "no previous-day output" : "vs. previous day",
       icon: PackageCheck,
       tone: "",
-      positive: true,
+      positive: (packedChange ?? 0) >= 0,
     },
     {
       label: "Active job orders",
       value: data.metrics.activeOrders.toString(),
       unit: "orders",
-      foot: "3 high priority",
+      foot: `${highPriorityOrders} high priority`,
       description: "requiring attention",
       icon: ClipboardList,
       tone: "orange",
