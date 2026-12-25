@@ -46,6 +46,15 @@ describe("isLocalDatabaseConfigured", () => {
     expect(result).toContain("pgbouncer=true");
   });
 
+  it("removes URL TLS directives from Supabase transaction pools", () => {
+    const result = transactionPoolConnectionString(
+      "postgresql://user:password@aws-1.pooler.supabase.com:5432/postgres?sslmode=require",
+    );
+
+    expect(result).not.toContain("sslmode");
+    expect(result).toContain(":6543/postgres");
+  });
+
   it("preserves non-Supabase connection strings", () => {
     const value = "postgresql://user:password@localhost:5432/pms";
 

@@ -49,6 +49,10 @@ export function transactionPoolConnectionString(
     ) {
       url.port = "6543";
       url.searchParams.set("pgbouncer", "true");
+      url.searchParams.delete("sslmode");
+      url.searchParams.delete("sslcert");
+      url.searchParams.delete("sslkey");
+      url.searchParams.delete("sslrootcert");
     }
     return url.toString();
   } catch {
