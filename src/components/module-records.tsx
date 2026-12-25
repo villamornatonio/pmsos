@@ -118,7 +118,7 @@ export function ModuleRecords({
       <div className="table-toolbar">
         {serverFiltered ? (
           <form
-            className="inventory-filters"
+            className="module-server-filters"
             method="get"
             action={`/${config.slug}`}
           >
@@ -188,7 +188,7 @@ export function ModuleRecords({
           </label>
         )}
         {!serverFiltered && (productFilter || qcFilter) ? (
-          <div className="inventory-filters">
+          <div className="module-inline-filters">
             <label>
               <span>Status</span>
               <select

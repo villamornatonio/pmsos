@@ -2437,6 +2437,61 @@ tbody tr:hover {
   gap: 8px;
 }
 
+.module-server-filters {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(180px, 240px) auto auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.module-server-filters .search-control {
+  width: auto;
+  min-width: 0;
+}
+
+.module-server-filters > label:not(.search-control) {
+  display: grid;
+  gap: 4px;
+}
+
+.module-server-filters > label:not(.search-control) > span,
+.module-inline-filters > label > span {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.module-server-filters select,
+.module-inline-filters select {
+  width: 100%;
+  height: 34px;
+  padding: 0 34px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: #fbfcfb;
+  font-size: 11px;
+}
+
+.module-server-filters > .button,
+.module-inline-filters > .button {
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+.module-inline-filters {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.module-inline-filters > label {
+  display: grid;
+  gap: 4px;
+}
+
 .inventory-filters label {
   display: grid;
   gap: 4px;
@@ -2724,6 +2779,20 @@ select {
 
   .inventory-filters {
     width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .module-server-filters {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .module-server-filters .search-control,
+  .module-inline-filters {
+    grid-column: 1 / -1;
+  }
+
+  .module-inline-filters {
     display: grid;
     grid-template-columns: 1fr 1fr;
   }
