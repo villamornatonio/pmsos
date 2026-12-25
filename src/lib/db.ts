@@ -19,10 +19,7 @@ export function getPool(): Pool {
   if (!global.pmsPool) {
     global.pmsPool = new Pool({
       connectionString,
-      ssl:
-        process.env.DB_SSLMODE === "require"
-          ? { rejectUnauthorized: false }
-          : undefined,
+      ssl: requiresTls(connectionString, process.env.DB_SSLMODE),
       max: Math.max(
         1,
         Math.min(3, Number(process.env.DATABASE_POOL_SIZE) || 3),
@@ -57,6 +54,27 @@ export function transactionPoolConnectionString(
   } catch {
     return value;
   }
+}
+
+export function requiresTls(
+  connectionString: string,
+  configuredMode?: string,
+): false | { rejectUnauthorized: false } {
+  try {
+    const url = new URL(connectionString);
+    if (
+      url.hostname.endsWith(".supabase.com") ||
+      configuredMode === "require" ||
+      url.searchParams.get("sslmode") === "require"
+    ) {
+      return { rejectUnauthorized: false };
+    }
+  } catch {
+    return configuredMode === "require"
+      ? { rejectUnauthorized: false }
+      : false;
+  }
+  return false;
 }
 
 export async function query<T extends QueryResultRow>(

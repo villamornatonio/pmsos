@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   isLocalDatabaseConfigured,
+  requiresTls,
   transactionPoolConnectionString,
 } from "@/lib/db";
 
@@ -49,6 +50,20 @@ describe("isLocalDatabaseConfigured", () => {
     const value = "postgresql://user:password@localhost:5432/pms";
 
     expect(transactionPoolConnectionString(value)).toBe(value);
+  });
+
+  it("automatically enables TLS for Supabase database hosts", () => {
+    expect(
+      requiresTls(
+        "postgresql://user:password@aws-1.pooler.supabase.com:6543/postgres",
+      ),
+    ).toEqual({ rejectUnauthorized: false });
+  });
+
+  it("does not enable TLS for local PostgreSQL by default", () => {
+    expect(
+      requiresTls("postgresql://user:password@localhost:5432/pms"),
+    ).toBe(false);
   });
 });
 
