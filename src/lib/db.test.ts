@@ -86,11 +86,20 @@ describe("isLocalDatabaseConfigured", () => {
     ).toEqual({ rejectUnauthorized: true });
   });
 
-  it("uses an explicitly configured CA without disabling verification", () => {
+  it("uses standard PostgreSQL semantics for require mode", () => {
     expect(
       requiresTls(
         "postgresql://user:password@database.example.com/pms",
         "require",
+      ),
+    ).toEqual({ rejectUnauthorized: false });
+  });
+
+  it("uses an explicitly configured CA with verification", () => {
+    expect(
+      requiresTls(
+        "postgresql://user:password@database.example.com/pms",
+        "verify-full",
         "line one\\nline two",
       ),
     ).toEqual({

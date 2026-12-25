@@ -22,7 +22,7 @@ export function getPool(): Pool {
       ssl: requiresTls(
         connectionString,
         process.env.DB_SSLMODE,
-        process.env.DB_SSL_CA,
+        configuredDatabaseCa(),
       ),
       max: Math.max(
         1,
@@ -72,24 +72,59 @@ export function requiresTls(
   connectionString: string,
   configuredMode?: string,
   configuredCa?: string,
-): false | { rejectUnauthorized: true; ca?: string } {
-  const tls = {
-    rejectUnauthorized: true as const,
-    ...(configuredCa ? { ca: configuredCa.replace(/\\n/g, "\n") } : {}),
-  };
+): false | { rejectUnauthorized: boolean; ca?: string } {
+  const normalizedMode = configuredMode?.trim().toLowerCase();
   try {
     const url = new URL(connectionString);
+    const urlMode = url.searchParams.get("sslmode")?.toLowerCase();
+    const effectiveMode = normalizedMode ?? urlMode;
+    const tls = {
+      rejectUnauthorized:
+        Boolean(configuredCa) ||
+        !effectiveMode ||
+        effectiveMode === "verify-ca" ||
+        effectiveMode === "verify-full",
+      ...(configuredCa ? { ca: configuredCa.replace(/\\n/g, "\n") } : {}),
+    };
     if (
       url.hostname.endsWith(".supabase.com") ||
-      configuredMode === "require" ||
-      url.searchParams.get("sslmode") === "require"
+      normalizedMode === "require" ||
+      normalizedMode === "verify-ca" ||
+      normalizedMode === "verify-full" ||
+      urlMode === "require" ||
+      urlMode === "verify-ca" ||
+      urlMode === "verify-full"
     ) {
       return tls;
     }
   } catch {
-    return configuredMode === "require" ? tls : false;
+    const tls = {
+      rejectUnauthorized:
+        Boolean(configuredCa) ||
+        normalizedMode !== "require",
+      ...(configuredCa ? { ca: configuredCa.replace(/\\n/g, "\n") } : {}),
+    };
+    return normalizedMode === "require" ||
+      normalizedMode === "verify-ca" ||
+      normalizedMode === "verify-full"
+      ? tls
+      : false;
   }
   return false;
+}
+
+function configuredDatabaseCa(): string | undefined {
+  if (process.env.DB_SSL_CA) return process.env.DB_SSL_CA;
+  if (!process.env.DB_SSL_CA_BASE64) return undefined;
+  try {
+    return Buffer.from(process.env.DB_SSL_CA_BASE64, "base64").toString(
+      "utf8",
+    );
+  } catch {
+    throw new Error(
+      "DB_SSL_CA_BASE64 is invalid. Provide a base64-encoded PEM certificate.",
+    );
+  }
 }
 
 export async function query<T extends QueryResultRow>(
