@@ -50,6 +50,7 @@ export function OperationsDashboard({
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [priority, setPriority] = useState("all");
+  const [orderPage, setOrderPage] = useState(1);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const selectedOrder =
     data.orders.find((order) => order.id === selectedOrderId) ?? null;
@@ -127,6 +128,16 @@ export function OperationsDashboard({
       return matchesPriority && matchesSearch;
     });
   }, [data.orders, priority, search]);
+  const orderPageSize = 5;
+  const orderPageCount = Math.max(
+    1,
+    Math.ceil(filteredOrders.length / orderPageSize),
+  );
+  const currentOrderPage = Math.min(orderPage, orderPageCount);
+  const visibleOrders = filteredOrders.slice(
+    (currentOrderPage - 1) * orderPageSize,
+    currentOrderPage * orderPageSize,
+  );
 
   const productionTrend = data.productionTrend ?? [];
   const recentActivity = data.recentActivity ?? [];
@@ -141,10 +152,13 @@ export function OperationsDashboard({
     (total, day) => total + day.packedKg,
     0,
   );
-  const previousDayPacked = productionTrend.at(-2)?.packedKg ?? 0;
+  const today = productionTrend.find((day) => day.label === "Today");
+  const previousDayPacked =
+    productionTrend.find((day) => day.label !== "Today")?.packedKg ?? 0;
   const packedChange =
     previousDayPacked > 0
-      ? ((data.metrics.packedTodayKg - previousDayPacked) / previousDayPacked) *
+      ? (((today?.packedKg ?? data.metrics.packedTodayKg) - previousDayPacked) /
+          previousDayPacked) *
         100
       : null;
   const packedChangeFoot =
@@ -271,7 +285,10 @@ export function OperationsDashboard({
                 <Search />
                 <input
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setOrderPage(1);
+                  }}
                   placeholder="Search job order, product or customer"
                   aria-label="Search job orders"
                 />
@@ -280,7 +297,10 @@ export function OperationsDashboard({
                 className="filter-select"
                 aria-label="Filter by priority"
                 value={priority}
-                onChange={(event) => setPriority(event.target.value)}
+                onChange={(event) => {
+                  setPriority(event.target.value);
+                  setOrderPage(1);
+                }}
               >
                 <option value="all">All priorities</option>
                 <option value="urgent">Urgent</option>
@@ -305,7 +325,7 @@ export function OperationsDashboard({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredOrders.map((order) => (
+                  {visibleOrders.map((order) => (
                     <OrderRow
                       key={order.id}
                       order={order}
@@ -318,6 +338,44 @@ export function OperationsDashboard({
             {filteredOrders.length === 0 && (
               <div className="empty-state">
                 No job orders match the current search and filters.
+              </div>
+            )}
+            {filteredOrders.length > 0 && (
+              <div className="table-pagination" aria-label="Job order pagination">
+                <span>
+                  Showing {(currentOrderPage - 1) * orderPageSize + 1}-
+                  {Math.min(
+                    currentOrderPage * orderPageSize,
+                    filteredOrders.length,
+                  )} of {filteredOrders.length}
+                </span>
+                <div>
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={currentOrderPage <= 1}
+                    onClick={() =>
+                      setOrderPage((value) => Math.max(1, value - 1))
+                    }
+                  >
+                    Previous
+                  </button>
+                  <span>
+                    Page {currentOrderPage} of {orderPageCount}
+                  </span>
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={currentOrderPage >= orderPageCount}
+                    onClick={() =>
+                      setOrderPage((value) =>
+                        Math.min(orderPageCount, value + 1),
+                      )
+                    }
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
             )}
           </section>
@@ -351,7 +409,15 @@ export function OperationsDashboard({
                 </div>
               </div>
               <div className="bar-chart" aria-label="Seven day production chart">
-                {productionTrend.map((day) => (
+                {[...productionTrend]
+                  .sort((left, right) =>
+                    left.label === "Today"
+                      ? -1
+                      : right.label === "Today"
+                        ? 1
+                        : 0,
+                  )
+                  .map((day) => (
                   <div className="bar-group" key={day.label}>
                     <div className="shift-bars">
                       {shiftNames.map((shiftName, index) => {
