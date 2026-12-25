@@ -13,6 +13,14 @@ import type { CurrentUser, UserRole } from "@/lib/access";
 const scryptAsync = promisify(scrypt);
 const sessionCookie = "pms_local_session";
 const sessionLifetimeSeconds = 60 * 60 * 12;
+const loginWindow = "15 minutes";
+const maxLoginAttemptsPerAccount = 10;
+const maxLoginAttemptsPerClient = 30;
+let dummyPasswordHash: Promise<string> | undefined;
+
+export class LocalLoginRateLimitError extends Error {
+  readonly status = 429;
+}
 
 export async function createLocalPasswordHash(password: string): Promise<string> {
   if (password.length < 10) {
@@ -37,8 +45,37 @@ export async function verifyLocalPassword(
   );
 }
 
-export async function localLogin(email: string, password: string) {
+export async function localLogin(
+  email: string,
+  password: string,
+  clientIdentity = "unknown",
+) {
   const normalizedEmail = email.trim().toLowerCase();
+  const accountFingerprint = fingerprint(normalizedEmail);
+  const clientFingerprint = fingerprint(clientIdentity);
+  const attempts = await query<{
+    account_attempts: number;
+    client_attempts: number;
+  }>(
+    `select
+      count(*) filter (where account_fingerprint = $1)::int account_attempts,
+      count(*) filter (where client_fingerprint = $2)::int client_attempts
+     from local_login_attempts
+     where attempted_at > now() - interval '${loginWindow}'
+       and (account_fingerprint = $1 or client_fingerprint = $2)`,
+    [accountFingerprint, clientFingerprint],
+  );
+  const attemptCount = attempts.rows[0];
+  if (
+    attemptCount &&
+    (attemptCount.account_attempts >= maxLoginAttemptsPerAccount ||
+      attemptCount.client_attempts >= maxLoginAttemptsPerClient)
+  ) {
+    throw new LocalLoginRateLimitError(
+      "Too many sign-in attempts. Please try again later.",
+    );
+  }
+
   const account = await query<{
     id: string;
     full_name: string;
@@ -57,7 +94,20 @@ export async function localLogin(email: string, password: string) {
     [normalizedEmail],
   );
   const row = account.rows[0];
-  if (!row || !(await verifyLocalPassword(password, row.password_hash))) {
+  const passwordHash =
+    row?.password_hash ??
+    (await (dummyPasswordHash ??= createLocalPasswordHash(
+      "deliberately-invalid-login",
+    )));
+  const validPassword = await verifyLocalPassword(password, passwordHash);
+  if (!row || !validPassword) {
+    await query(
+      `insert into local_login_attempts(
+        account_fingerprint,
+        client_fingerprint
+      ) values ($1, $2)`,
+      [accountFingerprint, clientFingerprint],
+    );
     throw new Error("Email or password is incorrect.");
   }
 
@@ -72,6 +122,10 @@ export async function localLogin(email: string, password: string) {
       `insert into local_sessions(profile_id, token_hash, expires_at)
        values ($1, $2, now() + interval '12 hours')`,
       [row.id, tokenHash],
+    );
+    await client.query(
+      "delete from local_login_attempts where account_fingerprint = $1",
+      [accountFingerprint],
     );
   });
 
@@ -203,4 +257,8 @@ function toCurrentUser(row: {
 
 function hashSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+function fingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }

@@ -9,11 +9,22 @@ import {
 } from "@/lib/bulk-import";
 
 export const runtime = "nodejs";
+const maxMultipartBodyBytes = 6 * 1024 * 1024;
 
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  const contentLength = Number(request.headers.get("content-length"));
+  if (
+    Number.isFinite(contentLength) &&
+    contentLength > maxMultipartBodyBytes
+  ) {
+    return NextResponse.json(
+      { error: "Upload body is too large." },
+      { status: 413 },
+    );
   }
   try {
     const form = await request.formData();

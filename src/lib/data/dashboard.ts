@@ -356,13 +356,44 @@ export async function getDashboardData(
   if (!includeClosed) {
     ordersQuery.neq("status", "Completed").neq("status", "Cancelled");
   }
-  const [ordersResult, baysResult, metricsResult] = await Promise.all([
+  const startDate = new Date();
+  startDate.setDate(startDate.getDate() - 6);
+  const [
+    ordersResult,
+    baysResult,
+    metricsResult,
+    trendResult,
+    varianceResult,
+    activityResult,
+  ] = await Promise.all([
     ordersQuery,
     supabase
       .from("warehouse_bay_dashboard")
       .select("*")
       .order("bay_number"),
     supabase.from("dashboard_metrics").select("*").single(),
+    supabase
+      .from("production_shift_trend")
+      .select(
+        "production_date,shift_id,shift_name,packed_kg,boxes_completed,pallets_completed,waste_kg,session_count",
+      )
+      .gte("production_date", startDate.toISOString().slice(0, 10))
+      .order("production_date"),
+    supabase
+      .from("production_variances")
+      .select(
+        "unexplained_variance_kg,tolerance_kg,explanation,production_sessions(job_orders(order_number))",
+      )
+      .eq("approval_status", "PENDING")
+      .order("created_at", { ascending: false })
+      .limit(25),
+    supabase
+      .from("inventory_movements")
+      .select(
+        "movement_type,quantity_kg,created_at,inventory_containers(container_id)",
+      )
+      .order("created_at", { ascending: false })
+      .limit(5),
   ]);
   const { data: orderRows, error: orderError } = ordersResult;
 
@@ -427,33 +458,6 @@ export async function getDashboardData(
     waste_today_kg: 0,
     variance_today_kg: 0,
   };
-
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 6);
-  const [trendResult, varianceResult, activityResult] = await Promise.all([
-    supabase
-      .from("production_shift_trend")
-      .select(
-        "production_date,shift_id,shift_name,packed_kg,boxes_completed,pallets_completed,waste_kg,session_count",
-      )
-      .gte("production_date", startDate.toISOString().slice(0, 10))
-      .order("production_date"),
-    supabase
-      .from("production_variances")
-      .select(
-        "unexplained_variance_kg,tolerance_kg,explanation,production_sessions(job_orders(order_number))",
-      )
-      .eq("approval_status", "PENDING")
-      .order("created_at", { ascending: false })
-      .limit(25),
-    supabase
-      .from("inventory_movements")
-      .select(
-        "movement_type,quantity_kg,created_at,inventory_containers(container_id)",
-      )
-      .order("created_at", { ascending: false })
-      .limit(5),
-  ]);
 
   if (trendResult.error) {
     console.error("Unable to load production trend:", trendResult.error.message);

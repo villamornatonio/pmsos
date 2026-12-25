@@ -18,3 +18,5 @@
 \ir /migrations/20261224000018_bulk_import.sql
 \ir /migrations/20261225000001_quantity_stock_receipt.sql
 \ir /migrations/20261225000002_revoke_initial_admin_claim.sql
+\ir /migrations/20261226000000_security_hardening.sql
+\ir /migrations/20261226000001_settings_records.sql

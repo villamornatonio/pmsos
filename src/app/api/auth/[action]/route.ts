@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { isLocalDatabaseConfigured } from "@/lib/db";
 import {
+  LocalLoginRateLimitError,
   localLogin,
   localLogout,
   setupLocalAdmin,
@@ -45,19 +46,28 @@ export async function POST(
       assertInstallationToken(String(payload.installationToken ?? ""));
       if (isLocalDatabaseConfigured()) {
         await setupLocalAdmin(email, fullName, password);
-        await localLogin(email, password);
+        await localLogin(email, password, requestClientIdentity(request));
       } else {
         await setupManagedAdmin(email, fullName, password);
       }
       return NextResponse.json({ message: "Initial administrator configured." });
     }
-    const user = await localLogin(email, password);
+    const user = await localLogin(
+      email,
+      password,
+      requestClientIdentity(request),
+    );
     return NextResponse.json({ message: "Signed in.", user });
   } catch (error) {
     console.error("Local authentication failed:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Authentication failed." },
-      { status: 400 },
+      {
+        status:
+          error instanceof LocalLoginRateLimitError
+            ? error.status
+            : 400,
+      },
     );
   }
 }
@@ -117,4 +127,15 @@ function assertInstallationToken(candidate: string) {
   ) {
     throw new Error("The installation token is invalid.");
   }
+}
+
+function requestClientIdentity(request: Request): string {
+  return (
+    request.headers
+      .get("x-forwarded-for")
+      ?.split(",")[0]
+      ?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    "unknown"
+  );
 }

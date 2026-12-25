@@ -18,5 +18,10 @@ create index local_sessions_token_active_idx
   on public.local_sessions(token_hash)
   where revoked_at is null;
 
+alter table public.local_accounts enable row level security;
+alter table public.local_sessions enable row level security;
+revoke all on public.local_accounts from public, anon, authenticated;
+revoke all on public.local_sessions from public, anon, authenticated;
+
 create trigger local_accounts_updated before update on public.local_accounts
   for each row execute function public.set_updated_at();

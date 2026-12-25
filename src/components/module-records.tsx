@@ -22,13 +22,19 @@ export function ModuleRecords({
   jobOrders?: JobOrder[];
   jobOrderOptions?: JobOrderActionOptions | null;
 }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(config.query?.search ?? "");
   const [status, setStatus] = useState(
-    config.slug === "inventory" ? "active" : "all",
+    config.slug === "inventory"
+      ? "active"
+      : config.slug === "quality-control"
+        ? "attention"
+        : "all",
   );
   const [bay, setBay] = useState("all");
   const [containerType, setContainerType] = useState("all");
   const productFilter = ["inventory", "warehouse"].includes(config.slug);
+  const qcFilter = config.slug === "quality-control";
+  const serverFiltered = ["reports", "settings"].includes(config.slug);
   const productIndex = config.columns.indexOf("Product");
   const statusIndex = config.columns.indexOf("Status");
   const bayIndex = config.columns.indexOf("Bay");
@@ -49,12 +55,13 @@ export function ModuleRecords({
   const needle = search.trim().toLowerCase();
   const filteredRows = config.rows.filter((row) => {
       const matchesSearch =
+        serverFiltered ||
         !needle ||
         row.some((cell) => cell.toLowerCase().includes(needle));
       const matchesStatus =
-        !productFilter ||
+        (!productFilter && !qcFilter) ||
         status === "all" ||
-        (status === "active" ? row[statusIndex] !== "Empty" : row[statusIndex] === status);
+        (qcFilter && status === "attention" ? row[statusIndex] !== "Signed" : status === "active" ? row[statusIndex] !== "Empty" : row[statusIndex] === status);
       const matchesProduct =
         !productFilter || product === "all" || row[productIndex] === product;
       const matchesBay =
@@ -87,7 +94,9 @@ export function ModuleRecords({
       (status !== "active" ||
         product !== "all" ||
         bay !== "all" ||
-        containerType !== "all"));
+        containerType !== "all")) ||
+    (qcFilter && status !== "attention") ||
+    (serverFiltered && (config.query?.filter ?? "all") !== "all");
 
   return (
     <div className="panel module-table-panel">
@@ -107,18 +116,78 @@ export function ModuleRecords({
         </span>
       </div>
       <div className="table-toolbar">
-        <label className="search-control">
-          <Search />
-          <input
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-            }}
-            placeholder={`Search ${config.title.toLowerCase()}`}
-            aria-label={`Search ${config.title}`}
-          />
-        </label>
-        {productFilter ? (
+        {serverFiltered ? (
+          <form
+            className="inventory-filters"
+            method="get"
+            action={`/${config.slug}`}
+          >
+            <label className="search-control">
+              <Search />
+              <input
+                name="q"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={`Search ${config.title.toLowerCase()}`}
+                aria-label={`Search ${config.title}`}
+              />
+            </label>
+            <label>
+              <span>{config.slug === "reports" ? "Category" : "Entity"}</span>
+              <select
+                name="filter"
+                defaultValue={config.query?.filter ?? "all"}
+              >
+                <option value="all">
+                  {config.slug === "reports"
+                    ? "All categories"
+                    : "All entities"}
+                </option>
+                {(config.slug === "reports"
+                  ? ["Inventory", "Production", "Quality control", "Packaging"]
+                  : [
+                      ["setting", "Settings"],
+                      ["bay", "Warehouse bays"],
+                      ["product", "Products"],
+                      ["container-type", "Container types"],
+                      ["packaging-material", "Packaging materials"],
+                    ]
+                ).map((option) =>
+                  Array.isArray(option) ? (
+                    <option key={option[0]} value={option[0]}>
+                      {option[1]}
+                    </option>
+                  ) : (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <button className="button" type="submit">
+              Apply
+            </button>
+            {filtersActive && (
+              <Link className="button clear-filters" href={`/${config.slug}`}>
+                <X /> Reset
+              </Link>
+            )}
+          </form>
+        ) : (
+          <label className="search-control">
+            <Search />
+            <input
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+              }}
+              placeholder={`Search ${config.title.toLowerCase()}`}
+              aria-label={`Search ${config.title}`}
+            />
+          </label>
+        )}
+        {!serverFiltered && (productFilter || qcFilter) ? (
           <div className="inventory-filters">
             <label>
               <span>Status</span>
@@ -128,62 +197,77 @@ export function ModuleRecords({
                   setStatus(event.target.value);
                 }}
               >
-                <option value="active">Active stock (default)</option>
-                <option value="all">All statuses</option>
-                {statusOptions.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
+                {qcFilter ? (
+                  <>
+                    <option value="attention">Needs attention (default)</option>
+                    <option value="Review">Review</option>
+                    <option value="Signed">Signed</option>
+                    <option value="all">All records</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="active">Active stock (default)</option>
+                    <option value="all">All statuses</option>
+                    {statusOptions.map((value) => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </>
+                )}
               </select>
             </label>
-            <label>
-              <span>Product</span>
-              <select
-                value={product}
-                onChange={(event) => {
-                  setProduct(event.target.value);
-                }}
-              >
-                <option value="all">All products</option>
-                {productOptions.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>Bay</span>
-              <select
-                value={bay}
-                onChange={(event) => {
-                  setBay(event.target.value);
-                }}
-              >
-                <option value="all">All bays</option>
-                {bayOptions.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>Type</span>
-              <select
-                value={containerType}
-                onChange={(event) => {
-                  setContainerType(event.target.value);
-                }}
-              >
-                <option value="all">All types</option>
-                {containerTypeOptions.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
+            {productFilter && (
+              <>
+                <label>
+                  <span>Product</span>
+                  <select
+                    value={product}
+                    onChange={(event) => {
+                      setProduct(event.target.value);
+                    }}
+                  >
+                    <option value="all">All products</option>
+                    {productOptions.map((value) => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Bay</span>
+                  <select
+                    value={bay}
+                    onChange={(event) => {
+                      setBay(event.target.value);
+                    }}
+                  >
+                    <option value="all">All bays</option>
+                    {bayOptions.map((value) => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Type</span>
+                  <select
+                    value={containerType}
+                    onChange={(event) => {
+                      setContainerType(event.target.value);
+                    }}
+                  >
+                    <option value="all">All types</option>
+                    {containerTypeOptions.map((value) => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
             {filtersActive && (
               <button
                 className="button clear-filters"
                 type="button"
                 onClick={() => {
                   setSearch("");
-                  setStatus("active");
+                  setStatus(qcFilter ? "attention" : "active");
                   setProduct("all");
                   setBay("all");
                   setContainerType("all");
@@ -193,9 +277,9 @@ export function ModuleRecords({
               </button>
             )}
           </div>
-        ) : (
+        ) : !serverFiltered ? (
           <span className="button filter-summary">All records</span>
-        )}
+        ) : null}
       </div>
       <div className="table-scroll">
         <table>
@@ -270,7 +354,9 @@ export function ModuleRecords({
         </table>
       </div>
       {filteredRows.length === 0 && (
-        <div className="empty-state">No records match the current search.</div>
+        <div className="empty-state">
+          No records match the current search and filters.
+        </div>
       )}
       {pagination && filteredRows.length > 0 && (
         <div className="table-pagination" aria-label="Table pagination">
@@ -282,7 +368,10 @@ export function ModuleRecords({
             {pagination && currentPage > 1 ? (
               <Link
                 className="button"
-                href={`/${config.slug}?page=${currentPage - 1}`}
+                href={pageHref(
+                  config,
+                  currentPage - 1,
+                )}
                 prefetch={false}
               >
                 Previous
@@ -302,7 +391,10 @@ export function ModuleRecords({
             {pagination && currentPage < pageCount ? (
               <Link
                 className="button"
-                href={`/${config.slug}?page=${currentPage + 1}`}
+                href={pageHref(
+                  config,
+                  currentPage + 1,
+                )}
                 prefetch={false}
               >
                 Next
@@ -321,6 +413,15 @@ export function ModuleRecords({
       )}
     </div>
   );
+}
+
+function pageHref(config: ModuleConfig, page: number): string {
+  const params = new URLSearchParams({ page: String(page) });
+  if (config.query?.search) params.set("q", config.query.search);
+  if (config.query?.filter && config.query.filter !== "all") {
+    params.set("filter", config.query.filter);
+  }
+  return `/${config.slug}?${params.toString()}`;
 }
 
 function uniqueColumnValues(rows: string[][], index: number): string[] {

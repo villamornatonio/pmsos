@@ -19,10 +19,11 @@ export default async function SectionPage({
   searchParams,
 }: {
   params: Promise<{ section: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; q?: string; filter?: string }>;
 }) {
   const { section } = await params;
-  const page = Number((await searchParams).page ?? "1");
+  const resolvedSearchParams = await searchParams;
+  const page = Number(resolvedSearchParams.page ?? "1");
   const user = await getCurrentUser();
   if (!user) {
     redirect("/login");
@@ -30,7 +31,14 @@ export default async function SectionPage({
   if (!canAccessSection(user, section)) {
     redirect("/");
   }
-  const configPromise = getModuleData(section, Number.isFinite(page) ? page : 1);
+  const configPromise = getModuleData(
+    section,
+    Number.isFinite(page) ? page : 1,
+    {
+      search: resolvedSearchParams.q?.trim() ?? "",
+      filter: resolvedSearchParams.filter?.trim() ?? "all",
+    },
+  );
   const needsJobOrderOptions = section === "job-orders";
   const needsInventoryOptions = [
     "inventory",

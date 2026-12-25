@@ -8,9 +8,15 @@ import { redirect } from "next/navigation";
 
 const modulePageSize = 25;
 
+export interface ModuleDataFilters {
+  search?: string;
+  filter?: string;
+}
+
 export async function getModuleData(
   section: string,
   page = 1,
+  filters: ModuleDataFilters = {},
 ): Promise<ModuleConfig | null> {
   const normalizedPage = Math.max(1, Math.floor(page));
   const offset = (normalizedPage - 1) * modulePageSize;
@@ -26,7 +32,14 @@ export async function getModuleData(
     if (!user) redirect("/login");
     try {
       return {
-        ...(await loadSupabaseModule(supabase, section, base)),
+        ...(await loadSupabaseModule(
+          supabase,
+          section,
+          base,
+          normalizedPage,
+          offset,
+          filters,
+        )),
         dataSource: "supabase",
       };
     } catch (error) {
@@ -57,13 +70,13 @@ export async function getModuleData(
         config = await loadQualityControl(base, normalizedPage, offset);
         break;
       case "reports":
-        config = await loadReports(base);
+        config = await loadReports(base, normalizedPage, filters);
         break;
       case "users":
         config = await loadUsers(base, normalizedPage, offset);
         break;
       case "settings":
-        config = await loadSettings(base);
+        config = await loadSettings(base, normalizedPage, offset, filters);
         break;
       default:
         return { ...base, dataSource: "demo" };
@@ -83,9 +96,13 @@ type Supabase = NonNullable<
       supabase: Supabase,
       section: string,
       base: ModuleConfig,
+      page: number,
+      offset: number,
+      filters: ModuleDataFilters,
     ): Promise<ModuleConfig> {
       if (section === "job-orders") {
-        const rows = await supabaseRows<{
+        const [result, ready, qc] = await Promise.all([
+          supabasePage<{
           order_number: string;
           product_name: string;
           qc_name: string | null;
@@ -94,11 +111,23 @@ type Supabase = NonNullable<
           progress: string;
           priority: string;
           status: string;
-        }>(supabase, "job_order_dashboard", "*");
+          }>(supabase, "job_order_dashboard", "*", offset, "priority_rank"),
+          supabase
+            .from("job_order_dashboard")
+            .select("*", { count: "exact", head: true })
+            .eq("status", "Ready For Production"),
+          supabase
+            .from("job_order_dashboard")
+            .select("*", { count: "exact", head: true })
+            .eq("status", "Qc Pending"),
+        ]);
+        if (ready.error) throw ready.error;
+        if (qc.error) throw qc.error;
+        const rows = result.rows;
         const counts = {
-          active: rows.length,
-          ready: rows.filter((row) => row.status === "Ready For Production").length,
-          qc: rows.filter((row) => row.status === "Qc Pending").length,
+          active: result.total,
+          ready: ready.count ?? 0,
+          qc: qc.count ?? 0,
         };
         return {
           ...base,
@@ -106,7 +135,7 @@ type Supabase = NonNullable<
             [counts.active, "Open production work"],
             [counts.ready, "Stock release required"],
             [counts.qc, "Final sign-off"],
-            [rows.length, "Live managed orders"],
+            [result.total, "Live managed orders"],
           ]),
           rows: rows.map((row) => [
             row.order_number,
@@ -117,37 +146,45 @@ type Supabase = NonNullable<
             row.priority,
             row.status.replace(/\bQc\b/, "QC"),
           ]),
+          pagination: pagination(page, result.total),
         };
       }
 
       if (section === "production") {
-        const rows = await supabaseRows<{
-          session_number: string;
-          packed_kg: string;
-          status: string;
-          boxes_completed: number;
-          pallets_completed: number;
-          job_orders: { order_number: string } | null;
-          shifts: { name: string } | null;
-          profiles: { full_name: string } | null;
-        }>(
-          supabase,
-          "production_sessions",
-          "session_number,packed_kg,status,boxes_completed,pallets_completed,job_orders(order_number),shifts(name),profiles(full_name)",
-        );
-        const open = rows.filter((row) => row.status === "OPEN").length;
-        const metricsRow = await supabase
-          .from("dashboard_metrics")
-          .select("*")
-          .single();
+        const [result, open, metricsRow] = await Promise.all([
+          supabasePage<{
+            session_number: string;
+            packed_kg: string;
+            status: string;
+            boxes_completed: number;
+            pallets_completed: number;
+            job_orders: { order_number: string } | null;
+            shifts: { name: string } | null;
+            profiles: { full_name: string } | null;
+          }>(
+            supabase,
+            "production_sessions",
+            "session_number,packed_kg,status,boxes_completed,pallets_completed,job_orders(order_number),shifts(name),profiles(full_name)",
+            offset,
+            "started_at",
+            false,
+          ),
+          supabase
+            .from("production_sessions")
+            .select("*", { count: "exact", head: true })
+            .eq("status", "OPEN"),
+          supabase.from("dashboard_metrics").select("*").single(),
+        ]);
+        if (open.error) throw open.error;
         if (metricsRow.error) throw metricsRow.error;
+        const rows = result.rows;
         return {
           ...base,
           metrics: metrics(base, [
             [`${number(metricsRow.data.packed_today_kg)} kg`, "Packed today"],
             [metricsRow.data.boxes_today, "Boxes completed today"],
             [metricsRow.data.pallets_today, "Pallets completed today"],
-            [open, "Open shift sessions"],
+            [open.count ?? 0, "Open shift sessions"],
           ]),
           rows: rows.map((row) => [
             row.session_number,
@@ -157,51 +194,13 @@ type Supabase = NonNullable<
             `${number(row.packed_kg)} kg`,
             titleCase(row.status),
           ]),
+          pagination: pagination(page, result.total),
         };
       }
 
       if (section === "warehouse") {
-        const rows = await supabaseRows<{
-          container_id: string;
-          current_weight_kg: string;
-          status: string;
-          products: { name: string } | null;
-          processing_batches: { batch_number: string } | null;
-          warehouse_bays: { name: string } | null;
-          container_types: { name: string } | null;
-        }>(
-          supabase,
-          "inventory_containers",
-          "container_id,current_weight_kg,status,products(name),processing_batches(batch_number),warehouse_bays(name),container_types(name)",
-        );
-        const bays = await supabaseRows<{
-          bay_number: string;
-          available_kg: string;
-        }>(supabase, "warehouse_bay_dashboard", "*");
-        const activeRows = rows.filter((row) => Number(row.current_weight_kg) > 0);
-        return {
-          ...base,
-          metrics: metrics(base, [
-            [`${number(sum(bays, (row) => row.available_kg))} kg`, "Across active bays"],
-            [activeRows.length, "Active physical containers"],
-            [rows.filter((row) => row.status === "QUARANTINED").length, "Quarantine or relocation"],
-            [rows.filter((row) => Number(row.current_weight_kg) === 0).length, "Retained for traceability"],
-          ]),
-          rows: rows.map((row) => [
-            row.container_id,
-            row.products?.name ?? "Unknown",
-            row.processing_batches?.batch_number ?? "Unknown",
-            row.warehouse_bays?.name ?? "Unassigned",
-            row.container_types?.name ?? "Unknown",
-            `${number(row.current_weight_kg)} kg`,
-            titleCase(row.status),
-          ]),
-        };
-      }
-
-      if (section === "inventory") {
-        const [rows, reservations, inventory] = await Promise.all([
-          supabaseRows<{
+        const [result, inventory] = await Promise.all([
+          supabasePage<{
             container_id: string;
             current_weight_kg: string;
             status: string;
@@ -213,6 +212,54 @@ type Supabase = NonNullable<
             supabase,
             "inventory_containers",
             "container_id,current_weight_kg,status,products(name),processing_batches(batch_number),warehouse_bays(name),container_types(name)",
+            offset,
+            "container_id",
+          ),
+          supabase
+            .from("operations_inventory_snapshot")
+            .select("*")
+            .single(),
+        ]);
+        if (inventory.error) throw inventory.error;
+        const rows = result.rows;
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [`${number(inventory.data.available_weight_kg)} kg`, "Across active bays"],
+            [inventory.data.active_containers, "Active physical containers"],
+            [inventory.data.quarantined_containers, "Quarantine or relocation"],
+            [inventory.data.empty_containers, "Retained for traceability"],
+          ]),
+          rows: rows.map((row) => [
+            row.container_id,
+            row.products?.name ?? "Unknown",
+            row.processing_batches?.batch_number ?? "Unknown",
+            row.warehouse_bays?.name ?? "Unassigned",
+            row.container_types?.name ?? "Unknown",
+            `${number(row.current_weight_kg)} kg`,
+            titleCase(row.status),
+          ]),
+          pagination: pagination(page, result.total),
+        };
+      }
+
+      if (section === "inventory") {
+        const [result, reservations, inventory] = await Promise.all([
+          supabasePage<{
+            container_id: string;
+            current_weight_kg: string;
+            status: string;
+            products: { name: string } | null;
+            processing_batches: { batch_number: string } | null;
+            warehouse_bays: { name: string } | null;
+            container_types: { name: string } | null;
+          }>(
+            supabase,
+            "inventory_containers",
+            "container_id,current_weight_kg,status,products(name),processing_batches(batch_number),warehouse_bays(name),container_types(name)",
+            offset,
+            "created_at",
+            false,
           ),
           supabaseRows<{ quantity_kg: string; consumed_kg: string; released_at: string | null; consumed_at: string | null }>(
             supabase,
@@ -224,6 +271,7 @@ type Supabase = NonNullable<
             .select("*")
             .single(),
         ]);
+        const rows = result.rows;
         if (inventory.error) throw inventory.error;
         const reserved = reservations
           .filter((row) => !row.released_at && !row.consumed_at)
@@ -249,6 +297,7 @@ type Supabase = NonNullable<
             `${number(row.current_weight_kg)} kg`,
             titleCase(row.status),
           ]),
+          pagination: pagination(page, result.total),
         };
       }
 
@@ -298,8 +347,8 @@ type Supabase = NonNullable<
       }
 
       if (section === "quality-control") {
-        const [sessions, variances] = await Promise.all([
-          supabaseRows<{
+        const [result, variances] = await Promise.all([
+          supabasePage<{
             session_number: string;
             packed_kg: string;
             unexplained_variance_kg: string;
@@ -313,6 +362,9 @@ type Supabase = NonNullable<
             supabase,
             "production_sessions",
             "session_number,packed_kg,unexplained_variance_kg,status,job_orders(order_number),shifts(name),profiles(full_name),qc_shift_signoffs(id),qc_record_corrections(id)",
+            offset,
+            "production_date",
+            false,
           ),
           supabaseRows<{ approval_status: string }>(
             supabase,
@@ -320,6 +372,7 @@ type Supabase = NonNullable<
             "approval_status",
           ),
         ]);
+        const sessions = result.rows;
         return {
           ...base,
           metrics: metrics(base, [
@@ -338,6 +391,7 @@ type Supabase = NonNullable<
             row.qc_shift_signoffs?.length ? "Signed" : "Review",
             String(row.qc_record_corrections?.length ?? 0),
           ]),
+          pagination: pagination(page, result.total),
         };
       }
 
@@ -348,6 +402,17 @@ type Supabase = NonNullable<
           supabaseCount(supabase, "production_variances"),
           supabaseCount(supabase, "packaging_movements"),
         ]);
+        const reportRows = [
+          ["Inventory ledger", "Inventory", "All time", String(movements), "Live", "Operations team"],
+          ["Production sessions", "Production", "All time", String(sessions), "Live", "Operations team"],
+          ["Weight variances", "Quality control", "All time", String(variances), "Live", "Operations team"],
+          ["Packaging ledger", "Packaging", "All time", String(packaging), "Live", "Operations team"],
+        ];
+        const filteredRows = serverFilterRows(
+          reportRows,
+          filters,
+          1,
+        );
         return {
           ...base,
           metrics: metrics(base, [
@@ -356,17 +421,14 @@ type Supabase = NonNullable<
             [variances, "Variance records"],
             [packaging, "Packaging movements"],
           ]),
-          rows: [
-            ["Inventory ledger", "Inventory", "All time", String(movements), "Live", "Operations team"],
-            ["Production sessions", "Production", "All time", String(sessions), "Live", "Operations team"],
-            ["Weight variances", "Quality control", "All time", String(variances), "Live", "Operations team"],
-            ["Packaging ledger", "Packaging", "All time", String(packaging), "Live", "Operations team"],
-          ],
+          rows: filteredRows.slice(offset, offset + modulePageSize),
+          pagination: pagination(page, filteredRows.length),
+          query: normalizedFilters(filters),
         };
       }
 
       if (section === "users") {
-        const rows = await supabaseRows<{
+        const result = await supabasePage<{
           full_name: string;
           email: string;
           id: string;
@@ -376,7 +438,10 @@ type Supabase = NonNullable<
           supabase,
           "profiles",
           "id,full_name,email,active,user_roles(roles(code))",
+          offset,
+          "created_at",
         );
+        const rows = result.rows;
         const roles = (row: (typeof rows)[number]) =>
           row.user_roles?.map((assignment) => assignment.roles?.code).filter(Boolean).join(", ");
         return {
@@ -396,100 +461,50 @@ type Supabase = NonNullable<
             "Database-backed",
             row.email,
           ]),
+          pagination: pagination(page, result.total),
         };
       }
 
       if (section === "settings") {
-        const [rows, bays, products, containerTypes, materials] = await Promise.all([
-          supabaseRows<{
-            key: string;
-            value: Record<string, unknown>;
-            updated_at: string;
-          }>(supabase, "application_settings", "key,value,updated_at"),
-          supabaseRows<{
-            id: string;
-            bay_number: string;
-            name: string;
-            active: boolean;
-            capacity_kg: string | null;
-            updated_at: string;
-          }>(supabase, "warehouse_bays", "id,bay_number,name,active,capacity_kg,updated_at"),
-          supabaseRows<{
-            id: string;
-            name: string;
-            product_code: string;
-            active: boolean;
-            updated_at: string;
-          }>(supabase, "products", "id,name,product_code,active,updated_at"),
-          supabaseRows<{ id: string; name: string; code: string; active: boolean; created_at: string }>(
+        const [settingsResult, bays, products, applicationValues] = await Promise.all([
+          supabaseSettingsPage(
             supabase,
-            "container_types",
-            "id,name,code,active,created_at",
+            offset,
+            filters,
           ),
-          supabaseRows<{
-            id: string;
-            name: string;
-            sku: string;
-            active: boolean;
-            updated_at: string;
-          }>(supabase, "packaging_materials", "id,name,sku,active,updated_at"),
+          supabaseCount(supabase, "warehouse_bays"),
+          supabaseCount(supabase, "products"),
+          supabase
+            .from("application_settings")
+            .select("key,value")
+            .in("key", ["variance_tolerance_kg", "timezone"]),
         ]);
+        if (applicationValues.error) throw applicationValues.error;
+        const values = applicationValues.data ?? [];
         return {
           ...base,
           metrics: metrics(base, [
-            [bays.length, "Warehouse bays"],
-            [products.length, "Product types"],
+            [bays, "Warehouse bays"],
+            [products, "Product types"],
             [
-              `${String(rows.find((row) => row.key === "variance_tolerance_kg")?.value.value ?? 0.5)} kg`,
+              `${String(values.find((row) => row.key === "variance_tolerance_kg")?.value.value ?? 0.5)} kg`,
               "Default tolerance",
             ],
             [
-              String(rows.find((row) => row.key === "timezone")?.value.value ?? "Pacific/Auckland"),
+              String(values.find((row) => row.key === "timezone")?.value.value ?? "Pacific/Auckland"),
               "Business timezone",
             ],
           ]),
-          rows: [
-            ...rows.map((row) => [
-              "setting",
-              row.key,
-              row.key,
-              JSON.stringify(row.value),
-              "Active",
-              dateLabel(row.updated_at),
-            ]),
-            ...bays.map((row) => [
-              "bay",
-              `${row.bay_number} · ${row.name}`,
-              row.id,
-              row.capacity_kg ? `${row.capacity_kg} kg capacity` : "No capacity limit",
-              row.active ? "Active" : "Inactive",
-              dateLabel(row.updated_at),
-            ]),
-            ...products.map((row) => [
-              "product",
-              `${row.product_code} · ${row.name}`,
-              row.id,
-              "Product master",
-              row.active ? "Active" : "Inactive",
-              dateLabel(row.updated_at),
-            ]),
-            ...containerTypes.map((row) => [
-              "container-type",
-              `${row.code} · ${row.name}`,
-              row.id,
-              "Container master",
-              row.active ? "Active" : "Inactive",
-              dateLabel(row.created_at),
-            ]),
-            ...materials.map((row) => [
-              "packaging-material",
-              `${row.sku} · ${row.name}`,
-              row.id,
-              "Packaging master",
-              row.active ? "Active" : "Inactive",
-              dateLabel(row.updated_at),
-            ]),
-          ],
+          rows: settingsResult.rows.map((row) => [
+            row.entity,
+            row.name,
+            row.record_id,
+            row.configuration,
+            row.active ? "Active" : "Inactive",
+            dateLabel(row.updated_at),
+          ]),
+          pagination: pagination(page, settingsResult.total),
+          query: normalizedFilters(filters),
         };
       }
 
@@ -507,6 +522,64 @@ type Supabase = NonNullable<
         .limit(500);
       if (error) throw error;
       return (data ?? []) as T[];
+    }
+
+    async function supabasePage<T>(
+      supabase: Supabase,
+      table: string,
+      select: string,
+      offset: number,
+      orderBy: string,
+      ascending = true,
+    ): Promise<{ rows: T[]; total: number }> {
+      const { data, error, count } = await supabase
+        .from(table)
+        .select(select, { count: "exact" })
+        .order(orderBy, { ascending })
+        .range(offset, offset + modulePageSize - 1);
+      if (error) throw error;
+      return { rows: (data ?? []) as T[], total: count ?? 0 };
+    }
+
+    async function supabaseSettingsPage(
+      supabase: Supabase,
+      offset: number,
+      filters: ModuleDataFilters,
+    ): Promise<{
+      rows: Array<{
+        entity: string;
+        name: string;
+        record_id: string;
+        configuration: string;
+        active: boolean;
+        updated_at: string;
+      }>;
+      total: number;
+    }> {
+      let request = supabase
+        .from("settings_module_records")
+        .select("*", { count: "exact" })
+        .order("entity")
+        .order("name");
+      const normalized = normalizedFilters(filters);
+      if (normalized.search) {
+        request = request.ilike(
+          "search_text",
+          `%${normalized.search.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`,
+        );
+      }
+      if (normalized.filter !== "all") {
+        request = request.eq("entity", normalized.filter);
+      }
+      const { data, error, count } = await request.range(
+        offset,
+        offset + modulePageSize - 1,
+      );
+      if (error) throw error;
+      return {
+        rows: data ?? [],
+        total: count ?? 0,
+      };
     }
 
     async function supabaseCount(supabase: Supabase, table: string): Promise<number> {
@@ -840,7 +913,9 @@ async function loadQualityControl(
       join shifts s on s.id = ps.shift_id
       left join profiles pr on pr.id = ps.qc_user_id
       left join qc_shift_signoffs qs on qs.production_session_id = ps.id
-      order by ps.production_date desc
+      order by
+        case when qs.id is null then 0 else 1 end,
+        ps.production_date desc
       limit $1 offset $2
     `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
@@ -876,7 +951,11 @@ async function loadQualityControl(
   };
 }
 
-async function loadReports(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadReports(
+  base: ModuleConfig,
+  page: number,
+  filters: ModuleDataFilters,
+): Promise<ModuleConfig> {
   const [counts, rows] = await Promise.all([
     query<{
     movements: number;
@@ -915,6 +994,22 @@ async function loadReports(base: ModuleConfig): Promise<ModuleConfig> {
     `),
   ]);
   const count = counts.rows[0];
+  const reportRows = rows.rows.map((row) => [
+    row.report,
+    row.category,
+    row.period,
+    String(row.records),
+    row.last_recorded
+      ? new Intl.DateTimeFormat("en-NZ", {
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(row.last_recorded)
+      : "No records",
+    "Operations team",
+  ]);
+  const filteredRows = serverFilterRows(reportRows, filters, 1);
   return {
     ...base,
     metrics: metrics(base, [
@@ -923,21 +1018,12 @@ async function loadReports(base: ModuleConfig): Promise<ModuleConfig> {
       [count.variances, "Variance records"],
       [count.packaging, "Packaging movements"],
     ]),
-    rows: rows.rows.map((row) => [
-      row.report,
-      row.category,
-      row.period,
-      String(row.records),
-      row.last_recorded
-        ? new Intl.DateTimeFormat("en-NZ", {
-            day: "numeric",
-            month: "short",
-            hour: "2-digit",
-            minute: "2-digit",
-          }).format(row.last_recorded)
-        : "No records",
-      "Operations team",
-    ]),
+    rows: filteredRows.slice(
+      (page - 1) * modulePageSize,
+      page * modulePageSize,
+    ),
+    pagination: pagination(page, filteredRows.length),
+    query: normalizedFilters(filters),
   };
 }
 
@@ -986,19 +1072,35 @@ async function loadUsers(
   };
 }
 
-async function loadSettings(base: ModuleConfig): Promise<ModuleConfig> {
-  const [rows, summary, configuration] = await Promise.all([
+async function loadSettings(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+  filters: ModuleDataFilters,
+): Promise<ModuleConfig> {
+  const normalized = normalizedFilters(filters);
+  const [rows, summary] = await Promise.all([
     query<{
-      key: string;
-      value: string;
+      entity: string;
+      name: string;
+      record_id: string;
+      configuration: string;
+      active: boolean;
       updated_at: Date;
-      updated_by: string | null;
+      total_count: number;
     }>(`
-      select s.key, s.value::text value, s.updated_at, p.full_name updated_by
-      from application_settings s
-      left join profiles p on p.id = s.updated_by
-      order by s.key
-    `),
+      select *, count(*) over()::int total_count
+      from settings_module_records
+      where ($3 = '' or search_text ilike '%' || $3 || '%')
+        and ($4 = 'all' or entity = $4)
+      order by entity, name
+      limit $1 offset $2
+    `, [
+      modulePageSize,
+      offset,
+      normalized.search,
+      normalized.filter,
+    ]),
     query<{
       bays: number;
       products: number;
@@ -1013,57 +1115,52 @@ async function loadSettings(base: ModuleConfig): Promise<ModuleConfig> {
         coalesce((select value ->> 'value' from application_settings
           where key = 'timezone'), 'Pacific/Auckland') timezone
     `),
-    query<{
-      entity: string;
-      name: string;
-      id: string;
-      configuration: string;
-      active: boolean;
-      updated_at: Date;
-    }>(`
-      select 'bay' entity, bay_number || ' · ' || name name, id::text,
-          coalesce(capacity_kg::text || ' kg capacity', 'No capacity limit') configuration,
-          active, updated_at from warehouse_bays
-      union all
-      select 'product', product_code || ' · ' || name, id::text, unit_of_measure,
-          active, updated_at from products
-      union all
-      select 'container-type', code || ' · ' || name, id::text, 'Container master',
-          active, created_at from container_types
-      union all
-      select 'packaging-material', sku || ' · ' || name, id::text,
-          minimum_stock::text || ' minimum', active, updated_at from packaging_materials
-      order by 1, 2
-    `),
   ]);
   const current = summary.rows[0];
   return {
     ...base,
     metrics: metrics(base, [
       [current.bays, "Active warehouse bays"],
-      [rows.rows.length, "Configured settings"],
+      [rows.rows[0]?.total_count ?? 0, "Matching records"],
       [`${number(current.tolerance)} kg`, "Default tolerance"],
       [current.timezone, "Business timezone"],
     ]),
-    rows: [
-      ...rows.rows.map((row) => [
-        "setting",
-        row.key,
-        row.key,
-        row.value,
-        "Active",
-        dateLabel(row.updated_at),
-      ]),
-      ...configuration.rows.map((row) => [
-        row.entity,
-        row.name,
-        row.id,
-        row.configuration,
-        row.active ? "Active" : "Inactive",
-        dateLabel(row.updated_at),
-      ]),
-    ],
+    rows: rows.rows.map((row) => [
+      row.entity,
+      row.name,
+      row.record_id,
+      row.configuration,
+      row.active ? "Active" : "Inactive",
+      dateLabel(row.updated_at),
+    ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
+    query: normalized,
   };
+}
+
+function normalizedFilters(filters: ModuleDataFilters): {
+  search: string;
+  filter: string;
+} {
+  return {
+    search: filters.search?.trim() ?? "",
+    filter: filters.filter?.trim() || "all",
+  };
+}
+
+function serverFilterRows(
+  rows: string[][],
+  filters: ModuleDataFilters,
+  categoryIndex: number,
+): string[][] {
+  const normalized = normalizedFilters(filters);
+  const needle = normalized.search.toLowerCase();
+  return rows.filter(
+    (row) =>
+      (!needle || row.some((cell) => cell.toLowerCase().includes(needle))) &&
+      (normalized.filter === "all" ||
+        row[categoryIndex].toLowerCase() === normalized.filter.toLowerCase()),
+  );
 }
 
 function metrics(

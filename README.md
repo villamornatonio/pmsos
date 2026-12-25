@@ -73,7 +73,9 @@ npm run dev
 
 Open `http://localhost:3000`. Set `DATABASE_URL` (or `DB_URL`) to use direct
 PostgreSQL data access and local authentication. Set `DB_SSLMODE=require` for
-hosted PostgreSQL providers that require encrypted connections.
+hosted PostgreSQL providers that require encrypted connections. Certificate
+verification remains enabled; set `DB_SSL_CA` to a PEM certificate or
+certificate bundle when the provider does not use a system-trusted CA.
 
 ## Local Postgres with operational data
 

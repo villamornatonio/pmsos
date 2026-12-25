@@ -6,6 +6,10 @@ import {
 } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/current-user";
 import { safeSpreadsheetText } from "@/lib/spreadsheet-export";
+import {
+  enforceReportRowLimit,
+  reportRowLimit,
+} from "@/lib/report-limits";
 import ExcelJS from "exceljs";
 
 const sectionDefaults: Record<string, string> = {
@@ -89,10 +93,12 @@ async function getLocalReport(
       userId,
     ]);
     const result = await client.query<{ row_data: Record<string, unknown> }>(
-      "select * from export_operational_report($1, $2::date, $3::date, $4)",
+      `select *
+       from export_operational_report($1, $2::date, $3::date, $4)
+       limit ${reportRowLimit + 1}`,
       [report, from, to, search],
     );
-    return result.rows.map((row) => row.row_data);
+    return enforceReportRowLimit(result.rows.map((row) => row.row_data));
   });
 }
 
@@ -114,15 +120,19 @@ async function getManagedReport(
   if (userError) throw userError;
   if (!user) throw new Error("Authentication required.");
 
-  const { data, error } = await supabase.rpc("export_operational_report", {
-    p_report: report,
-    p_from: from,
-    p_to: to,
-    p_search: search,
-  });
+  const { data, error } = await supabase
+    .rpc("export_operational_report", {
+      p_report: report,
+      p_from: from,
+      p_to: to,
+      p_search: search,
+    })
+    .limit(reportRowLimit + 1);
   if (error) throw new Error(error.message);
-  return ((data ?? []) as Array<{ row_data: Record<string, unknown> }>).map(
-    (row) => row.row_data,
+  return enforceReportRowLimit(
+    ((data ?? []) as Array<{ row_data: Record<string, unknown> }>).map(
+      (row) => row.row_data,
+    ),
   );
 }
 

@@ -83,7 +83,20 @@ describe("isLocalDatabaseConfigured", () => {
       requiresTls(
         "postgresql://user:password@aws-1.pooler.supabase.com:6543/postgres",
       ),
-    ).toEqual({ rejectUnauthorized: false });
+    ).toEqual({ rejectUnauthorized: true });
+  });
+
+  it("uses an explicitly configured CA without disabling verification", () => {
+    expect(
+      requiresTls(
+        "postgresql://user:password@database.example.com/pms",
+        "require",
+        "line one\\nline two",
+      ),
+    ).toEqual({
+      rejectUnauthorized: true,
+      ca: "line one\nline two",
+    });
   });
 
   it("does not enable TLS for local PostgreSQL by default", () => {

@@ -19,7 +19,11 @@ export function getPool(): Pool {
   if (!global.pmsPool) {
     global.pmsPool = new Pool({
       connectionString,
-      ssl: requiresTls(connectionString, process.env.DB_SSLMODE),
+      ssl: requiresTls(
+        connectionString,
+        process.env.DB_SSLMODE,
+        process.env.DB_SSL_CA,
+      ),
       max: Math.max(
         1,
         Math.min(3, Number(process.env.DATABASE_POOL_SIZE) || 3),
@@ -67,7 +71,12 @@ export function transactionPoolConnectionString(
 export function requiresTls(
   connectionString: string,
   configuredMode?: string,
-): false | { rejectUnauthorized: false } {
+  configuredCa?: string,
+): false | { rejectUnauthorized: true; ca?: string } {
+  const tls = {
+    rejectUnauthorized: true as const,
+    ...(configuredCa ? { ca: configuredCa.replace(/\\n/g, "\n") } : {}),
+  };
   try {
     const url = new URL(connectionString);
     if (
@@ -75,12 +84,10 @@ export function requiresTls(
       configuredMode === "require" ||
       url.searchParams.get("sslmode") === "require"
     ) {
-      return { rejectUnauthorized: false };
+      return tls;
     }
   } catch {
-    return configuredMode === "require"
-      ? { rejectUnauthorized: false }
-      : false;
+    return configuredMode === "require" ? tls : false;
   }
   return false;
 }

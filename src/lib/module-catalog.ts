@@ -12,6 +12,10 @@ export interface ModuleConfig {
     pageSize: number;
     total: number;
   };
+  query?: {
+    search: string;
+    filter: string;
+  };
   notice: string;
   dataSource?: "demo" | "postgres" | "supabase";
 }

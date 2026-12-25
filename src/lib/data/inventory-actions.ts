@@ -333,21 +333,30 @@ export function containersBySession(
     status: string;
   }>,
 ): Record<string, Array<{ value: string; label: string }>> {
+  const optionsByProduct = new Map<
+    string,
+    Array<{ value: string; label: string }>
+  >();
+  for (const container of containers) {
+    if (
+      Number(container.current_weight_kg) <= 0 ||
+      container.status === "EMPTY" ||
+      container.status === "QUARANTINED"
+    ) {
+      continue;
+    }
+    const options = optionsByProduct.get(container.product_name) ?? [];
+    options.push({
+      value: container.container_id,
+      label: `${container.container_id} · ${container.product_name} · ${container.current_weight_kg} kg`,
+    });
+    optionsByProduct.set(container.product_name, options);
+  }
+
   return Object.fromEntries(
     sessions.map((session) => [
       session.session,
-      containers
-        .filter(
-          (container) =>
-            container.product_name === session.product &&
-            Number(container.current_weight_kg) > 0 &&
-            container.status !== "EMPTY" &&
-            container.status !== "QUARANTINED",
-        )
-        .map((container) => ({
-          value: container.container_id,
-          label: `${container.container_id} · ${container.product_name} · ${container.current_weight_kg} kg`,
-        })),
+      optionsByProduct.get(session.product) ?? [],
     ]),
   );
 }
