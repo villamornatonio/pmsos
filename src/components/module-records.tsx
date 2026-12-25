@@ -217,6 +217,7 @@ export function ModuleRecords({
                     {index === 0 && config.slug === "job-orders" ? (
                       <Link
                         className="record-link"
+                        prefetch={false}
                         href={`/job-orders/${encodeURIComponent(cell)}`}
                       >
                         {cell}
@@ -333,6 +334,7 @@ function JobOrderRowActions({
     <div className="record-action-group">
       <Link
         className="button record-open-button"
+        prefetch={false}
         href={`/job-orders/${encodeURIComponent(order.number)}`}
       >
         View details
