@@ -22,7 +22,9 @@ export function ModuleRecords({
   jobOrders?: JobOrder[];
   jobOrderOptions?: JobOrderActionOptions | null;
 }) {
+  const pageSize = 25;
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [status, setStatus] = useState(
     config.slug === "inventory" ? "active" : "all",
   );
@@ -65,6 +67,15 @@ export function ModuleRecords({
         row[containerTypeIndex] === containerType;
       return matchesSearch && matchesStatus && matchesProduct && matchesBay && matchesType;
     });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = filteredRows.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
+  const firstVisible =
+    filteredRows.length === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const lastVisible = Math.min(currentPage * pageSize, filteredRows.length);
   const filtersActive =
     Boolean(search) ||
     (productFilter &&
@@ -86,14 +97,19 @@ export function ModuleRecords({
               : "Visual seed fallback — connect a database for live records"}
           </p>
         </div>
-        <span className="record-count">{filteredRows.length} records</span>
+        <span className="record-count">
+          {filteredRows.length} records
+        </span>
       </div>
       <div className="table-toolbar">
         <label className="search-control">
           <Search />
           <input
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
             placeholder={`Search ${config.title.toLowerCase()}`}
             aria-label={`Search ${config.title}`}
           />
@@ -102,7 +118,13 @@ export function ModuleRecords({
           <div className="inventory-filters">
             <label>
               <span>Status</span>
-              <select value={status} onChange={(event) => setStatus(event.target.value)}>
+              <select
+                value={status}
+                onChange={(event) => {
+                  setStatus(event.target.value);
+                  setPage(1);
+                }}
+              >
                 <option value="active">Active stock (default)</option>
                 <option value="all">All statuses</option>
                 {statusOptions.map((value) => (
@@ -112,7 +134,13 @@ export function ModuleRecords({
             </label>
             <label>
               <span>Product</span>
-              <select value={product} onChange={(event) => setProduct(event.target.value)}>
+              <select
+                value={product}
+                onChange={(event) => {
+                  setProduct(event.target.value);
+                  setPage(1);
+                }}
+              >
                 <option value="all">All products</option>
                 {productOptions.map((value) => (
                   <option key={value} value={value}>{value}</option>
@@ -121,7 +149,13 @@ export function ModuleRecords({
             </label>
             <label>
               <span>Bay</span>
-              <select value={bay} onChange={(event) => setBay(event.target.value)}>
+              <select
+                value={bay}
+                onChange={(event) => {
+                  setBay(event.target.value);
+                  setPage(1);
+                }}
+              >
                 <option value="all">All bays</option>
                 {bayOptions.map((value) => (
                   <option key={value} value={value}>{value}</option>
@@ -130,7 +164,13 @@ export function ModuleRecords({
             </label>
             <label>
               <span>Type</span>
-              <select value={containerType} onChange={(event) => setContainerType(event.target.value)}>
+              <select
+                value={containerType}
+                onChange={(event) => {
+                  setContainerType(event.target.value);
+                  setPage(1);
+                }}
+              >
                 <option value="all">All types</option>
                 {containerTypeOptions.map((value) => (
                   <option key={value} value={value}>{value}</option>
@@ -147,6 +187,7 @@ export function ModuleRecords({
                   setProduct("all");
                   setBay("all");
                   setContainerType("all");
+                  setPage(1);
                 }}
               >
                 <X /> Reset
@@ -169,7 +210,7 @@ export function ModuleRecords({
             </tr>
           </thead>
           <tbody>
-            {filteredRows.map((row) => (
+            {pageRows.map((row) => (
               <tr key={row.join("-")}>
                 {row.map((cell, index) => (
                   <td key={`${cell}-${index}`}>
@@ -230,6 +271,36 @@ export function ModuleRecords({
       </div>
       {filteredRows.length === 0 && (
         <div className="empty-state">No records match the current search.</div>
+      )}
+      {filteredRows.length > 0 && (
+        <div className="table-pagination" aria-label="Table pagination">
+          <span>
+            Showing {firstVisible}-{lastVisible} of {filteredRows.length}
+          </span>
+          <div>
+            <button
+              className="button"
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+            >
+              Previous
+            </button>
+            <span>
+              Page {currentPage} of {pageCount}
+            </span>
+            <button
+              className="button"
+              type="button"
+              disabled={currentPage >= pageCount}
+              onClick={() =>
+                setPage((value) => Math.min(pageCount, value + 1))
+              }
+            >
+              Next
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
