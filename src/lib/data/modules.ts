@@ -1,0 +1,1045 @@
+import { isLocalDatabaseConfigured, query } from "@/lib/db";
+import { moduleCatalog, type ModuleConfig } from "@/lib/module-catalog";
+import {
+  createSupabaseServerClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
+
+export async function getModuleData(section: string): Promise<ModuleConfig | null> {
+  const base = moduleCatalog[section];
+  if (!base) return null;
+  if (!isLocalDatabaseConfigured()) {
+    if (!isSupabaseConfigured()) return { ...base, dataSource: "demo" };
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return { ...base, dataSource: "demo" };
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) redirect("/login");
+    try {
+      return {
+        ...(await loadSupabaseModule(supabase, section, base)),
+        dataSource: "supabase",
+      };
+    } catch (error) {
+      console.error(`Unable to load ${section} from Supabase:`, error);
+      return { ...base, dataSource: "demo" };
+    }
+  }
+
+  try {
+    let config: ModuleConfig;
+    switch (section) {
+      case "job-orders":
+        config = await loadJobOrders(base);
+        break;
+      case "production":
+        config = await loadProduction(base);
+        break;
+      case "warehouse":
+        config = await loadWarehouse(base);
+        break;
+      case "inventory":
+        config = await loadInventory(base);
+        break;
+      case "packaging":
+        config = await loadPackaging(base);
+        break;
+      case "quality-control":
+        config = await loadQualityControl(base);
+        break;
+      case "reports":
+        config = await loadReports(base);
+        break;
+      case "users":
+        config = await loadUsers(base);
+        break;
+      case "settings":
+        config = await loadSettings(base);
+        break;
+      default:
+        return { ...base, dataSource: "demo" };
+    }
+    return { ...config, dataSource: "postgres" };
+  } catch (error) {
+    console.error(`Unable to load ${section} from Postgres:`, error);
+    return { ...base, dataSource: "demo" };
+  }
+}
+
+type Supabase = NonNullable<
+  Awaited<ReturnType<typeof createSupabaseServerClient>>
+>;
+
+    async function loadSupabaseModule(
+      supabase: Supabase,
+      section: string,
+      base: ModuleConfig,
+    ): Promise<ModuleConfig> {
+      if (section === "job-orders") {
+        const rows = await supabaseRows<{
+          order_number: string;
+          product_name: string;
+          qc_name: string | null;
+          current_shift: string | null;
+          required_kg: string;
+          progress: string;
+          priority: string;
+          status: string;
+        }>(supabase, "job_order_dashboard", "*");
+        const counts = {
+          active: rows.length,
+          ready: rows.filter((row) => row.status === "Ready For Production").length,
+          qc: rows.filter((row) => row.status === "Qc Pending").length,
+        };
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [counts.active, "Open production work"],
+            [counts.ready, "Stock release required"],
+            [counts.qc, "Final sign-off"],
+            [rows.length, "Live managed orders"],
+          ]),
+          rows: rows.map((row) => [
+            row.order_number,
+            row.product_name,
+            `${row.qc_name ?? "Unassigned"}${row.current_shift ? ` · ${row.current_shift}` : ""}`,
+            `${number(row.required_kg)} kg`,
+            `${number(row.progress)}%`,
+            row.priority,
+            row.status.replace(/\bQc\b/, "QC"),
+          ]),
+        };
+      }
+
+      if (section === "production") {
+        const rows = await supabaseRows<{
+          session_number: string;
+          packed_kg: string;
+          status: string;
+          boxes_completed: number;
+          pallets_completed: number;
+          job_orders: { order_number: string } | null;
+          shifts: { name: string } | null;
+          profiles: { full_name: string } | null;
+        }>(
+          supabase,
+          "production_sessions",
+          "session_number,packed_kg,status,boxes_completed,pallets_completed,job_orders(order_number),shifts(name),profiles(full_name)",
+        );
+        const open = rows.filter((row) => row.status === "OPEN").length;
+        const metricsRow = await supabase
+          .from("dashboard_metrics")
+          .select("*")
+          .single();
+        if (metricsRow.error) throw metricsRow.error;
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [`${number(metricsRow.data.packed_today_kg)} kg`, "Packed today"],
+            [metricsRow.data.boxes_today, "Boxes completed today"],
+            [metricsRow.data.pallets_today, "Pallets completed today"],
+            [open, "Open shift sessions"],
+          ]),
+          rows: rows.map((row) => [
+            row.session_number,
+            row.job_orders?.order_number ?? "Unknown",
+            row.shifts?.name ?? "Unassigned",
+            row.profiles?.full_name ?? "Unassigned",
+            `${number(row.packed_kg)} kg`,
+            titleCase(row.status),
+          ]),
+        };
+      }
+
+      if (section === "warehouse") {
+        const rows = await supabaseRows<{
+          container_id: string;
+          current_weight_kg: string;
+          status: string;
+          products: { name: string } | null;
+          processing_batches: { batch_number: string } | null;
+          warehouse_bays: { name: string } | null;
+          container_types: { name: string } | null;
+        }>(
+          supabase,
+          "inventory_containers",
+          "container_id,current_weight_kg,status,products(name),processing_batches(batch_number),warehouse_bays(name),container_types(name)",
+        );
+        const bays = await supabaseRows<{
+          bay_number: string;
+          available_kg: string;
+        }>(supabase, "warehouse_bay_dashboard", "*");
+        const activeRows = rows.filter((row) => Number(row.current_weight_kg) > 0);
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [`${number(sum(bays, (row) => row.available_kg))} kg`, "Across active bays"],
+            [activeRows.length, "Active physical containers"],
+            [rows.filter((row) => row.status === "QUARANTINED").length, "Quarantine or relocation"],
+            [rows.filter((row) => Number(row.current_weight_kg) === 0).length, "Retained for traceability"],
+          ]),
+          rows: rows.map((row) => [
+            row.container_id,
+            row.products?.name ?? "Unknown",
+            row.processing_batches?.batch_number ?? "Unknown",
+            row.warehouse_bays?.name ?? "Unassigned",
+            row.container_types?.name ?? "Unknown",
+            `${number(row.current_weight_kg)} kg`,
+            titleCase(row.status),
+          ]),
+        };
+      }
+
+      if (section === "inventory") {
+        const [rows, reservations, inventory] = await Promise.all([
+          supabaseRows<{
+            container_id: string;
+            current_weight_kg: string;
+            status: string;
+            products: { name: string } | null;
+            processing_batches: { batch_number: string } | null;
+            warehouse_bays: { name: string } | null;
+            container_types: { name: string } | null;
+          }>(
+            supabase,
+            "inventory_containers",
+            "container_id,current_weight_kg,status,products(name),processing_batches(batch_number),warehouse_bays(name),container_types(name)",
+          ),
+          supabaseRows<{ quantity_kg: string; consumed_kg: string; released_at: string | null; consumed_at: string | null }>(
+            supabase,
+            "inventory_reservations",
+            "quantity_kg,consumed_kg,released_at,consumed_at",
+          ),
+          supabase
+            .from("operations_inventory_snapshot")
+            .select("*")
+            .single(),
+        ]);
+        if (inventory.error) throw inventory.error;
+        const reserved = reservations
+          .filter((row) => !row.released_at && !row.consumed_at)
+          .reduce(
+            (total, row) =>
+              total + Number(row.quantity_kg) - Number(row.consumed_kg),
+            0,
+          );
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [`${number(inventory.data.available_weight_kg)} kg`, "Available, excluding quarantined"],
+            [`${number(reserved)} kg`, "Reserved for orders"],
+            [inventory.data.partial_containers, "Partially used containers"],
+            [inventory.data.quarantined_containers, "Quarantined discrepancies"],
+          ]),
+          rows: rows.map((row) => [
+            row.container_id,
+            row.products?.name ?? "Unknown",
+            row.processing_batches?.batch_number ?? "Unknown",
+            row.warehouse_bays?.name ?? "Unassigned",
+            row.container_types?.name ?? "Unknown",
+            `${number(row.current_weight_kg)} kg`,
+            titleCase(row.status),
+          ]),
+        };
+      }
+
+      if (section === "packaging") {
+        const [materials, requirements] = await Promise.all([
+          supabaseRows<{
+            id: string;
+            sku: string;
+            name: string;
+            minimum_stock: string;
+            packaging_inventory: { quantity: string } | null;
+          }>(
+            supabase,
+            "packaging_materials",
+            "id,sku,name,minimum_stock,packaging_inventory(quantity)",
+          ),
+          supabaseRows<{ material_id: string; required_quantity: string }>(
+            supabase,
+            "job_order_packaging",
+            "material_id,required_quantity",
+          ),
+        ]);
+        const rows = materials.map((material) => {
+          const available = Number(material.packaging_inventory?.quantity ?? 0);
+          const reserved = requirements
+            .filter((item) => item.material_id === material.id)
+            .reduce((total, item) => total + Number(item.required_quantity), 0);
+          return { ...material, available, reserved };
+        });
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [rows.length, "Configured materials"],
+            [rows.filter((row) => row.available < Number(row.minimum_stock)).length, "Below minimum"],
+            [sum(rows, (row) => row.reserved), "Units required by orders"],
+            [rows.filter((row) => row.available === 0).length, "Out of stock"],
+          ]),
+          rows: rows.map((row) => [
+            row.sku,
+            row.name,
+            number(row.available),
+            number(row.minimum_stock),
+            number(row.reserved),
+            row.available < Number(row.minimum_stock) ? "Low Stock" : "Healthy",
+          ]),
+        };
+      }
+
+      if (section === "quality-control") {
+        const [sessions, variances] = await Promise.all([
+          supabaseRows<{
+            session_number: string;
+            packed_kg: string;
+            unexplained_variance_kg: string;
+            status: string;
+            job_orders: { order_number: string } | null;
+            shifts: { name: string } | null;
+            profiles: { full_name: string } | null;
+            qc_shift_signoffs: Array<{ id: string }> | null;
+            qc_record_corrections: Array<{ id: string }> | null;
+          }>(
+            supabase,
+            "production_sessions",
+            "session_number,packed_kg,unexplained_variance_kg,status,job_orders(order_number),shifts(name),profiles(full_name),qc_shift_signoffs(id),qc_record_corrections(id)",
+          ),
+          supabaseRows<{ approval_status: string }>(
+            supabase,
+            "production_variances",
+            "approval_status",
+          ),
+        ]);
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [sessions.filter((row) => row.status === "HANDOVER_SUBMITTED").length, "Shift inspections"],
+            [sessions.filter((row) => row.status === "OPEN").length, "Open shift records"],
+            [variances.filter((row) => row.approval_status === "PENDING").length, "Variance reviews"],
+            [sessions.filter((row) => row.qc_shift_signoffs?.length).length, "Signed records"],
+          ]),
+          rows: sessions.map((row) => [
+            row.session_number,
+            row.job_orders?.order_number ?? "Unknown",
+            row.shifts?.name ?? "Unassigned",
+            `${number(row.packed_kg)} kg`,
+            `${number(row.unexplained_variance_kg)} kg`,
+            row.profiles?.full_name ?? "Unassigned",
+            row.qc_shift_signoffs?.length ? "Signed" : "Review",
+            String(row.qc_record_corrections?.length ?? 0),
+          ]),
+        };
+      }
+
+      if (section === "reports") {
+        const [movements, sessions, variances, packaging] = await Promise.all([
+          supabaseCount(supabase, "inventory_movements"),
+          supabaseCount(supabase, "production_sessions"),
+          supabaseCount(supabase, "production_variances"),
+          supabaseCount(supabase, "packaging_movements"),
+        ]);
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [movements, "Inventory ledger rows"],
+            [sessions, "Production sessions"],
+            [variances, "Variance records"],
+            [packaging, "Packaging movements"],
+          ]),
+          rows: [
+            ["Inventory ledger", "Inventory", "All time", String(movements), "Live", "Operations team"],
+            ["Production sessions", "Production", "All time", String(sessions), "Live", "Operations team"],
+            ["Weight variances", "Quality control", "All time", String(variances), "Live", "Operations team"],
+            ["Packaging ledger", "Packaging", "All time", String(packaging), "Live", "Operations team"],
+          ],
+        };
+      }
+
+      if (section === "users") {
+        const rows = await supabaseRows<{
+          full_name: string;
+          email: string;
+          id: string;
+          active: boolean;
+          user_roles: Array<{ roles: { code: string } | null }> | null;
+        }>(
+          supabase,
+          "profiles",
+          "id,full_name,email,active,user_roles(roles(code))",
+        );
+        const roles = (row: (typeof rows)[number]) =>
+          row.user_roles?.map((assignment) => assignment.roles?.code).filter(Boolean).join(", ");
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [rows.filter((row) => row.active).length, "Active users"],
+            [rows.filter((row) => roles(row)?.includes("ADMIN")).length, "Administrators"],
+            [rows.filter((row) => roles(row)?.includes("QC")).length, "QC personnel"],
+            [rows.filter((row) => !row.active).length, "Inactive accounts"],
+          ]),
+          rows: rows.map((row) => [
+            row.id,
+            row.full_name,
+            roles(row) ?? "UNASSIGNED",
+            "All",
+            row.active ? "Active" : "Inactive",
+            "Database-backed",
+            row.email,
+          ]),
+        };
+      }
+
+      if (section === "settings") {
+        const [rows, bays, products, containerTypes, materials] = await Promise.all([
+          supabaseRows<{
+            key: string;
+            value: Record<string, unknown>;
+            updated_at: string;
+          }>(supabase, "application_settings", "key,value,updated_at"),
+          supabaseRows<{
+            id: string;
+            bay_number: string;
+            name: string;
+            active: boolean;
+            capacity_kg: string | null;
+            updated_at: string;
+          }>(supabase, "warehouse_bays", "id,bay_number,name,active,capacity_kg,updated_at"),
+          supabaseRows<{
+            id: string;
+            name: string;
+            product_code: string;
+            active: boolean;
+            updated_at: string;
+          }>(supabase, "products", "id,name,product_code,active,updated_at"),
+          supabaseRows<{ id: string; name: string; code: string; active: boolean; created_at: string }>(
+            supabase,
+            "container_types",
+            "id,name,code,active,created_at",
+          ),
+          supabaseRows<{
+            id: string;
+            name: string;
+            sku: string;
+            active: boolean;
+            updated_at: string;
+          }>(supabase, "packaging_materials", "id,name,sku,active,updated_at"),
+        ]);
+        return {
+          ...base,
+          metrics: metrics(base, [
+            [bays.length, "Warehouse bays"],
+            [products.length, "Product types"],
+            [
+              `${String(rows.find((row) => row.key === "variance_tolerance_kg")?.value.value ?? 0.5)} kg`,
+              "Default tolerance",
+            ],
+            [
+              String(rows.find((row) => row.key === "timezone")?.value.value ?? "Pacific/Auckland"),
+              "Business timezone",
+            ],
+          ]),
+          rows: [
+            ...rows.map((row) => [
+              "setting",
+              row.key,
+              row.key,
+              JSON.stringify(row.value),
+              "Active",
+              dateLabel(row.updated_at),
+            ]),
+            ...bays.map((row) => [
+              "bay",
+              `${row.bay_number} · ${row.name}`,
+              row.id,
+              row.capacity_kg ? `${row.capacity_kg} kg capacity` : "No capacity limit",
+              row.active ? "Active" : "Inactive",
+              dateLabel(row.updated_at),
+            ]),
+            ...products.map((row) => [
+              "product",
+              `${row.product_code} · ${row.name}`,
+              row.id,
+              "Product master",
+              row.active ? "Active" : "Inactive",
+              dateLabel(row.updated_at),
+            ]),
+            ...containerTypes.map((row) => [
+              "container-type",
+              `${row.code} · ${row.name}`,
+              row.id,
+              "Container master",
+              row.active ? "Active" : "Inactive",
+              dateLabel(row.created_at),
+            ]),
+            ...materials.map((row) => [
+              "packaging-material",
+              `${row.sku} · ${row.name}`,
+              row.id,
+              "Packaging master",
+              row.active ? "Active" : "Inactive",
+              dateLabel(row.updated_at),
+            ]),
+          ],
+        };
+      }
+
+      return base;
+    }
+
+    async function supabaseRows<T>(
+      supabase: Supabase,
+      table: string,
+      select: string,
+    ): Promise<T[]> {
+      const { data, error } = await supabase
+        .from(table)
+        .select(select)
+        .limit(500);
+      if (error) throw error;
+      return (data ?? []) as T[];
+    }
+
+    async function supabaseCount(supabase: Supabase, table: string): Promise<number> {
+      const { count, error } = await supabase
+        .from(table)
+        .select("*", { count: "exact", head: true });
+      if (error) throw error;
+      return count ?? 0;
+    }
+
+async function loadJobOrders(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary] = await Promise.all([
+    query<{
+      job_number: string;
+      product_name: string;
+      qc_name: string | null;
+      current_shift: string | null;
+      required_weight_kg: string;
+      progress: string;
+      priority: string;
+      status: string;
+    }>(`
+      select jo.order_number as job_number, p.name product_name,
+        dashboard.qc_name, dashboard.current_shift,
+        jo.required_kg as required_weight_kg,
+        least(100, round(coalesce(sum(ps.packed_kg), 0) / jo.required_kg * 100, 1)) progress,
+        jo.priority, initcap(replace(jo.status::text, '_', ' ')) status
+      from job_orders jo
+      join products p on p.id = jo.product_id
+      left join job_order_dashboard dashboard on dashboard.id = jo.id
+      left join production_sessions ps on ps.job_order_id = jo.id
+      group by jo.id, p.name, dashboard.qc_name, dashboard.current_shift
+      order by jo.created_at desc
+      limit 500
+    `),
+    query<Record<string, number | string>>(`
+      select
+        count(*) filter (        where status not in ('COMPLETED','CANCELLED')) active,
+          count(*) filter (where status = 'READY_FOR_PRODUCTION') ready,
+          count(*) filter (where status = 'QC_PENDING') qc_pending,
+        count(*) filter (
+          where (due_at at time zone 'Pacific/Auckland')::date
+            = (now() at time zone 'Pacific/Auckland')::date
+        ) due_today
+      from job_orders
+    `),
+  ]);
+  const counts = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [counts.active, "Open production work"],
+      [counts.ready, "Stock release required"],
+      [counts.qc_pending, "Final sign-off"],
+      [counts.due_today, "Due in local business date"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.job_number,
+      row.product_name,
+      `${row.qc_name ?? "Unassigned"}${row.current_shift ? ` · ${row.current_shift}` : ""}`,
+      `${number(row.required_weight_kg)} kg`,
+      `${number(row.progress)}%`,
+      row.priority,
+      row.status,
+    ]),
+  };
+}
+
+async function loadProduction(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary] = await Promise.all([
+    query<{
+      session_number: string;
+      job_number: string;
+      shift_name: string;
+      qc_name: string;
+      packed_kg: string;
+      status: string;
+    }>(`
+      select ps.session_number, jo.order_number as job_number, s.name as shift_name,
+        pr.full_name qc_name, ps.packed_kg,
+        initcap(replace(ps.status, '_', ' ')) status
+      from production_sessions ps
+      join job_orders jo on jo.id = ps.job_order_id
+      join shifts s on s.id = ps.shift_id
+      left join profiles pr on pr.id = ps.qc_user_id
+      order by ps.production_date desc, ps.started_at desc
+      limit 500
+    `),
+    query<Record<string, number | string>>(`
+      select
+        dm.packed_today_kg packed,
+        dm.boxes_today boxes,
+        dm.pallets_today pallets,
+        (select count(*) from production_sessions where status = 'OPEN') active
+      from dashboard_metrics dm
+    `),
+  ]);
+  const counts = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [`${number(counts.packed)} kg`, "Packed in current business date"],
+      [counts.boxes, "Completed today"],
+      [counts.pallets, "Completed today"],
+      [counts.active, "Open shift sessions"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.session_number,
+      row.job_number,
+      row.shift_name,
+      row.qc_name ?? "Unassigned",
+      `${number(row.packed_kg)} kg`,
+      row.status,
+    ]),
+  };
+}
+
+async function loadWarehouse(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary] = await Promise.all([
+    query<{
+      container_id: string;
+      product_name: string;
+      batch_number: string;
+      bay_name: string | null;
+      container_type: string;
+      current_weight_kg: string;
+      status: string;
+    }>(`
+      select ic.container_id, p.name product_name, pb.batch_number,
+        wb.name bay_name, ct.name container_type, ic.current_weight_kg,
+        initcap(replace(ic.status::text, '_', ' ')) status
+      from inventory_containers ic
+      join products p on p.id = ic.product_id
+      join processing_batches pb on pb.id = ic.batch_id
+      left join warehouse_bays wb on wb.id = ic.bay_id
+      join container_types ct on ct.id = ic.container_type_id
+      order by wb.bay_number nulls last, ic.container_id
+      limit 500
+    `),
+    query<Record<string, number | string>>(`
+      select
+        available_weight_kg available,
+        active_containers active,
+        quarantined_containers awaiting,
+        empty_containers empty
+      from operations_inventory_snapshot
+    `),
+  ]);
+  const counts = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [`${number(counts.available)} kg`, "Across active bays"],
+      [counts.active, "Active physical containers"],
+      [counts.awaiting, "Quarantine or relocation"],
+      [counts.empty, "Retained for traceability"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.container_id,
+      row.product_name,
+      row.batch_number,
+      row.bay_name ?? "Unassigned",
+      row.container_type,
+      `${number(row.current_weight_kg)} kg`,
+      row.status,
+    ]),
+  };
+}
+
+async function loadInventory(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary] = await Promise.all([
+    query<{
+      container_id: string;
+      product_name: string;
+      batch_number: string;
+      bay_name: string | null;
+      container_type: string;
+      current_weight_kg: string;
+      status: string;
+    }>(`
+      select ic.container_id, p.name product_name, pb.batch_number,
+        wb.name bay_name, ct.name container_type, ic.current_weight_kg,
+        initcap(replace(ic.status::text, '_', ' ')) status
+      from inventory_containers ic
+      join products p on p.id = ic.product_id
+      join processing_batches pb on pb.id = ic.batch_id
+      left join warehouse_bays wb on wb.id = ic.bay_id
+      join container_types ct on ct.id = ic.container_type_id
+      order by ic.created_at desc
+      limit 500
+    `),
+    query<Record<string, number | string>>(`
+      select
+        (select available_weight_kg from operations_inventory_snapshot) available,
+        coalesce((select sum(quantity_kg - consumed_kg) from inventory_reservations where released_at is null and consumed_at is null), 0) reserved,
+        count(*) filter (where status = 'PARTIALLY_USED') partial,
+        count(*) filter (where status = 'QUARANTINED') discrepancies
+      from inventory_containers
+    `),
+  ]);
+  const counts = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [`${number(counts.available)} kg`, "Available, excluding quarantined"],
+      [`${number(counts.reserved)} kg`, "Reserved for orders"],
+      [counts.partial, "Partially used containers"],
+      [counts.discrepancies, "Quarantined discrepancies"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.container_id,
+      row.product_name,
+      row.batch_number,
+      row.bay_name ?? "Unassigned",
+      row.container_type,
+      `${number(row.current_weight_kg)} kg`,
+      row.status,
+    ]),
+  };
+}
+
+async function loadPackaging(base: ModuleConfig): Promise<ModuleConfig> {
+  const result = await query<{
+    sku: string;
+    name: string;
+    available_quantity: string;
+    minimum_stock: string;
+    reserved: string;
+  }>(`
+    select pm.sku, pm.name, coalesce(pi.quantity, 0) available_quantity, pm.minimum_stock,
+    coalesce(sum(jop.required_quantity) filter (
+      where jo.status not in ('COMPLETED', 'CANCELLED')
+    ), 0) reserved
+    from packaging_materials pm
+    left join packaging_inventory pi on pi.material_id = pm.id
+    left join job_order_packaging jop on jop.material_id = pm.id
+    left join job_orders jo on jo.id = jop.job_order_id
+    group by pm.id, pi.quantity
+    order by pm.name
+  `);
+  const lowStock = result.rows.filter(
+    (row) => Number(row.available_quantity) < Number(row.minimum_stock),
+  ).length;
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [result.rows.length, "Configured materials"],
+      [lowStock, "Below minimum"],
+      [
+        number(
+          result.rows.reduce((total, row) => total + Number(row.reserved), 0),
+        ),
+        "Units required by orders",
+      ],
+      [result.rows.filter((row) => Number(row.available_quantity) === 0).length, "Out of stock"],
+    ]),
+    rows: result.rows.map((row) => {
+      const low = Number(row.available_quantity) < Number(row.minimum_stock);
+      return [
+        row.sku,
+        row.name,
+        number(row.available_quantity),
+        number(row.minimum_stock),
+        number(row.reserved),
+        low ? "Low Stock" : "Healthy",
+      ];
+    }),
+  };
+}
+
+async function loadQualityControl(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary] = await Promise.all([
+    query<{
+      session_number: string;
+      job_number: string;
+      shift_name: string;
+      variance_kg: string;
+      qc_name: string;
+      status: string;
+      packed_kg: string;
+      correction_count: number;
+    }>(`
+      select ps.session_number, jo.order_number as job_number, s.name as shift_name,
+        ps.packed_kg, ps.unexplained_variance_kg as variance_kg, pr.full_name qc_name,
+        (select count(*)::int from qc_record_corrections c where c.production_session_id = ps.id) correction_count,
+        case when qs.id is null then 'Review' else 'Signed' end status
+      from production_sessions ps
+      join job_orders jo on jo.id = ps.job_order_id
+      join shifts s on s.id = ps.shift_id
+      left join profiles pr on pr.id = ps.qc_user_id
+      left join qc_shift_signoffs qs on qs.production_session_id = ps.id
+      order by ps.production_date desc
+      limit 500
+    `),
+    query<Record<string, number | string>>(`
+      select
+        (select count(*) from job_orders where status = 'QC_PENDING') qc_pending,
+        (select count(*) from production_sessions where status = 'OPEN') open_handovers,
+        (select count(*) from production_variances where approval_status = 'PENDING') variance_reviews,
+        (select count(*) from qc_shift_signoffs
+         where (signed_at at time zone 'Pacific/Auckland')::date
+           = (now() at time zone 'Pacific/Auckland')::date) approved_today
+    `),
+  ]);
+  const counts = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [counts.qc_pending, "Final inspections"],
+      [counts.open_handovers, "Open shift records"],
+      [counts.variance_reviews, "Variance reviews"],
+      [counts.approved_today, "Signed today"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.session_number,
+      row.job_number,
+      row.shift_name,
+      `${number(row.packed_kg)} kg`,
+      `${number(row.variance_kg)} kg`,
+      row.qc_name ?? "Unassigned",
+      row.status,
+      String(row.correction_count),
+    ]),
+  };
+}
+
+async function loadReports(base: ModuleConfig): Promise<ModuleConfig> {
+  const [counts, rows] = await Promise.all([
+    query<{
+    movements: number;
+    sessions: number;
+    variances: number;
+    packaging: number;
+    }>(`
+    select
+      (select count(*) from inventory_movements)::int movements,
+      (select count(*) from production_sessions)::int sessions,
+      (select count(*) from production_variances)::int variances,
+      (select count(*) from packaging_movements)::int packaging
+    `),
+    query<{
+      report: string;
+      category: string;
+      period: string;
+      records: number;
+      last_recorded: Date | null;
+    }>(`
+      select 'Inventory ledger' report, 'Inventory' category, 'All time' period,
+        count(*)::int records, max(created_at) last_recorded
+      from inventory_movements
+      union all
+      select 'Production sessions', 'Production', 'All time',
+        count(*)::int, max(created_at)
+      from production_sessions
+      union all
+      select 'Weight variances', 'Quality control', 'All time',
+        count(*)::int, max(created_at)
+      from production_variances
+      union all
+      select 'Packaging ledger', 'Packaging', 'All time',
+        count(*)::int, max(created_at)
+      from packaging_movements
+    `),
+  ]);
+  const count = counts.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [count.movements, "Inventory ledger rows"],
+      [count.sessions, "Production sessions"],
+      [count.variances, "Variance records"],
+      [count.packaging, "Packaging movements"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.report,
+      row.category,
+      row.period,
+      String(row.records),
+      row.last_recorded
+        ? new Intl.DateTimeFormat("en-NZ", {
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          }).format(row.last_recorded)
+        : "No records",
+      "Operations team",
+    ]),
+  };
+}
+
+async function loadUsers(base: ModuleConfig): Promise<ModuleConfig> {
+  const rows = await query<{
+    id: string;
+    full_name: string;
+    email: string;
+    role: string;
+    active: boolean;
+  }>(`
+    select p.id, p.full_name, p.email,
+      string_agg(r.code, ', ') role,
+      p.active
+    from profiles p
+    left join user_roles ur on ur.user_id = p.id
+    left join roles r on r.id = ur.role_id
+    group by p.id
+    order by p.created_at
+    limit 500
+  `);
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [rows.rows.filter((row) => row.active).length, "Active users"],
+      [rows.rows.filter((row) => row.role?.includes("ADMIN")).length, "Administrators"],
+      [rows.rows.filter((row) => row.role?.includes("QC")).length, "QC personnel"],
+      [rows.rows.filter((row) => !row.active).length, "Inactive accounts"],
+    ]),
+    rows: rows.rows.map((row) => [
+      row.id,
+      row.full_name,
+      row.role?.toUpperCase() ?? "UNASSIGNED",
+      "All",
+      row.active ? "Active" : "Inactive",
+      "Database-backed",
+      row.email,
+    ]),
+  };
+}
+
+async function loadSettings(base: ModuleConfig): Promise<ModuleConfig> {
+  const [rows, summary, configuration] = await Promise.all([
+    query<{
+      key: string;
+      value: string;
+      updated_at: Date;
+      updated_by: string | null;
+    }>(`
+      select s.key, s.value::text value, s.updated_at, p.full_name updated_by
+      from application_settings s
+      left join profiles p on p.id = s.updated_by
+      order by s.key
+    `),
+    query<{
+      bays: number;
+      products: number;
+      tolerance: string;
+      timezone: string;
+    }>(`
+      select
+        (select count(*) from warehouse_bays where active)::int bays,
+        (select count(*) from products where active)::int products,
+        coalesce((select value ->> 'value' from application_settings
+          where key = 'variance_tolerance_kg'), '0.5') tolerance,
+        coalesce((select value ->> 'value' from application_settings
+          where key = 'timezone'), 'Pacific/Auckland') timezone
+    `),
+    query<{
+      entity: string;
+      name: string;
+      id: string;
+      configuration: string;
+      active: boolean;
+      updated_at: Date;
+    }>(`
+      select 'bay' entity, bay_number || ' · ' || name name, id::text,
+          coalesce(capacity_kg::text || ' kg capacity', 'No capacity limit') configuration,
+          active, updated_at from warehouse_bays
+      union all
+      select 'product', product_code || ' · ' || name, id::text, unit_of_measure,
+          active, updated_at from products
+      union all
+      select 'container-type', code || ' · ' || name, id::text, 'Container master',
+          active, created_at from container_types
+      union all
+      select 'packaging-material', sku || ' · ' || name, id::text,
+          minimum_stock::text || ' minimum', active, updated_at from packaging_materials
+      order by 1, 2
+    `),
+  ]);
+  const current = summary.rows[0];
+  return {
+    ...base,
+    metrics: metrics(base, [
+      [current.bays, "Active warehouse bays"],
+      [rows.rows.length, "Configured settings"],
+      [`${number(current.tolerance)} kg`, "Default tolerance"],
+      [current.timezone, "Business timezone"],
+    ]),
+    rows: [
+      ...rows.rows.map((row) => [
+        "setting",
+        row.key,
+        row.key,
+        row.value,
+        "Active",
+        dateLabel(row.updated_at),
+      ]),
+      ...configuration.rows.map((row) => [
+        row.entity,
+        row.name,
+        row.id,
+        row.configuration,
+        row.active ? "Active" : "Inactive",
+        dateLabel(row.updated_at),
+      ]),
+    ],
+  };
+}
+
+function metrics(
+  base: ModuleConfig,
+  entries: Array<[string | number | undefined, string]>,
+) {
+  return entries.map(([value, note], index) => ({
+    label: base.metrics[index]?.label ?? "Metric",
+    value: String(value ?? 0),
+    note,
+  }));
+}
+
+function number(value: string | number): string {
+  return new Intl.NumberFormat("en-NZ", { maximumFractionDigits: 1 }).format(
+    Number(value),
+  );
+}
+
+function sum<T>(rows: T[], value: (row: T) => string | number): number {
+  return rows.reduce((total, row) => total + Number(value(row)), 0);
+}
+
+function dateLabel(value: string | Date): string {
+  return new Intl.DateTimeFormat("en-NZ", {
+    day: "numeric",
+    month: "short",
+  }).format(new Date(value));
+}
+
+function titleCase(value: string): string {
+  return value
+    .replaceAll("_", " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}

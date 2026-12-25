@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Docker is required but was not found in PATH." >&2
+  exit 1
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose v2 is required (run commands as: docker compose)." >&2
+  exit 1
+fi
+
+echo "Stopping the PMS Docker stack..."
+docker compose --env-file .env.local down
+echo "PMS is stopped. PostgreSQL data has been preserved."

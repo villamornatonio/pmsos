@@ -1,0 +1,182 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { cookies } from "next/headers";
+import { query, withTransaction } from "@/lib/db";
+import type { CurrentUser, UserRole } from "@/lib/access";
+
+const scryptAsync = promisify(scrypt);
+const sessionCookie = "pms_local_session";
+const sessionLifetimeSeconds = 60 * 60 * 12;
+
+export async function createLocalPasswordHash(password: string): Promise<string> {
+  if (password.length < 10) {
+    throw new Error("Password must be at least 10 characters.");
+  }
+  const salt = randomBytes(16);
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `scrypt$${salt.toString("base64")}$${derived.toString("base64")}`;
+}
+
+export async function verifyLocalPassword(
+  password: string,
+  encoded: string,
+): Promise<boolean> {
+  const [algorithm, saltValue, hashValue] = encoded.split("$");
+  if (algorithm !== "scrypt" || !saltValue || !hashValue) return false;
+  const salt = Buffer.from(saltValue, "base64");
+  const expected = Buffer.from(hashValue, "base64");
+  const actual = (await scryptAsync(password, salt, expected.length)) as Buffer;
+  return (
+    actual.length === expected.length && timingSafeEqual(actual, expected)
+  );
+}
+
+export async function localLogin(email: string, password: string) {
+  const normalizedEmail = email.trim().toLowerCase();
+  const account = await query<{
+    id: string;
+    full_name: string;
+    email: string;
+    password_hash: string;
+    roles: UserRole[] | null;
+  }>(
+    `select p.id, p.full_name, p.email, la.password_hash,
+      array_agg(r.code) filter (where r.code is not null) roles
+     from profiles p
+     join local_accounts la on la.profile_id = p.id
+     left join user_roles ur on ur.user_id = p.id
+     left join roles r on r.id = ur.role_id
+     where lower(p.email) = $1 and p.active
+     group by p.id, la.password_hash`,
+    [normalizedEmail],
+  );
+  const row = account.rows[0];
+  if (!row || !(await verifyLocalPassword(password, row.password_hash))) {
+    throw new Error("Email or password is incorrect.");
+  }
+
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = hashSessionToken(token);
+  await withTransaction(async (client) => {
+    await client.query(
+      "update local_sessions set revoked_at = now() where profile_id = $1 and revoked_at is null",
+      [row.id],
+    );
+    await client.query(
+      `insert into local_sessions(profile_id, token_hash, expires_at)
+       values ($1, $2, now() + interval '12 hours')`,
+      [row.id, tokenHash],
+    );
+  });
+
+  (await cookies()).set(sessionCookie, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: sessionLifetimeSeconds,
+  });
+
+  return toCurrentUser(row);
+}
+
+export async function setupLocalAdmin(
+  email: string,
+  fullName: string,
+  password: string,
+) {
+  const passwordHash = await createLocalPasswordHash(password);
+  const normalizedEmail = email.trim().toLowerCase();
+  return withTransaction(async (client) => {
+    const existingAccounts = await client.query<{ count: number }>(
+      "select count(*)::int count from local_accounts",
+    );
+    if (existingAccounts.rows[0].count > 0) {
+      throw new Error("Local administrator is already configured.");
+    }
+
+    const admin = await client.query<{ id: string }>(
+      `select p.id
+       from profiles p
+       join user_roles ur on ur.user_id = p.id
+       join roles r on r.id = ur.role_id
+       where r.code = 'ADMIN' and p.active
+       order by p.created_at
+       limit 1`,
+    );
+    const userId = admin.rows[0]?.id;
+    if (!userId) throw new Error("No initial administrator profile was found.");
+
+    await client.query(
+      `update profiles
+       set full_name = $2, email = $3, updated_at = now()
+       where id = $1`,
+      [userId, fullName.trim(), normalizedEmail],
+    );
+    await client.query(
+      "update auth.users set email = $2 where id = $1",
+      [userId, normalizedEmail],
+    );
+    await client.query(
+      `insert into local_accounts(profile_id, password_hash)
+       values ($1, $2)`,
+      [userId, passwordHash],
+    );
+    return { id: userId, email: normalizedEmail };
+  });
+}
+
+export async function localLogout() {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(sessionCookie)?.value;
+  if (token) {
+    await query(
+      "update local_sessions set revoked_at = now() where token_hash = $1 and revoked_at is null",
+      [hashSessionToken(token)],
+    );
+  }
+  cookieStore.delete(sessionCookie);
+}
+
+export async function getLocalCurrentUser(): Promise<CurrentUser | null> {
+  const token = (await cookies()).get(sessionCookie)?.value;
+  if (!token) return null;
+  const result = await query<{
+    id: string;
+    full_name: string;
+    email: string;
+    roles: UserRole[] | null;
+  }>(
+    `select p.id, p.full_name, p.email,
+      array_agg(r.code) filter (where r.code is not null) roles
+     from local_sessions ls
+     join profiles p on p.id = ls.profile_id
+     left join user_roles ur on ur.user_id = p.id
+     left join roles r on r.id = ur.role_id
+     where ls.token_hash = $1
+       and ls.revoked_at is null
+       and ls.expires_at > now()
+       and p.active
+     group by p.id`,
+    [hashSessionToken(token)],
+  );
+  return result.rows[0] ? toCurrentUser(result.rows[0]) : null;
+}
+
+function toCurrentUser(row: {
+  id: string;
+  full_name: string;
+  email: string;
+  roles: UserRole[] | null;
+}): CurrentUser {
+  return {
+    id: row.id,
+    name: row.full_name,
+    email: row.email,
+    roles: row.roles ?? [],
+  };
+}
+
+function hashSessionToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}

@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Docker is required but was not found in PATH." >&2
+  exit 1
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose v2 is required (run commands as: docker compose)." >&2
+  exit 1
+fi
+
+if [[ ! -f .env.local ]]; then
+  cp .env.example .env.local
+  echo "Created .env.local from .env.example."
+fi
+
+set_env() {
+  local key="$1"
+  local value="$2"
+  if grep -q "^${key}=" .env.local; then
+    sed -i.bak "s|^${key}=.*|${key}=${value}|" .env.local
+    rm .env.local.bak
+  else
+    printf '\n%s=%s\n' "$key" "$value" >> .env.local
+  fi
+}
+
+database_password="$(
+  sed -n 's/^POSTGRES_PASSWORD=//p' .env.local | head -n 1
+)"
+if [[ -z "$database_password" ||
+      "$database_password" == "pms" ||
+      "$database_password" == "CHANGE_ME_LOCAL_ONLY" ]]; then
+  database_password="$(openssl rand -hex 24)"
+  set_env POSTGRES_DB pms
+  set_env POSTGRES_USER pms
+  set_env POSTGRES_PASSWORD "$database_password"
+  set_env DATABASE_URL "postgresql://pms:${database_password}@localhost:5434/pms"
+  echo "Generated a unique local PostgreSQL password."
+fi
+
+installation_token="$(
+  sed -n 's/^INSTALLATION_TOKEN=//p' .env.local | head -n 1
+)"
+if [[ -z "$installation_token" ||
+      "$installation_token" == "CHANGE_ME_INSTALLATION_TOKEN" ]]; then
+  installation_token="$(openssl rand -hex 32)"
+  set_env INSTALLATION_TOKEN "$installation_token"
+  echo "Generated an installation token; use it once at /setup."
+fi
+
+echo "Building and starting the PMS Docker stack..."
+docker compose --env-file .env.local up --build --force-recreate -d
+
+echo "Waiting for PostgreSQL..."
+for attempt in {1..60}; do
+  if docker compose --env-file .env.local exec -T postgres sh -c \
+    'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+    break
+  fi
+  if [[ "$attempt" -eq 60 ]]; then
+    docker compose --env-file .env.local logs --tail=80 postgres >&2
+    echo "PostgreSQL did not become ready." >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+# Synchronize the generated credential with existing development volumes.
+printf "alter role pms with password :'password';\n" |
+  docker compose --env-file .env.local exec -T postgres \
+    psql -U pms -d pms -v ON_ERROR_STOP=1 -v password="$database_password" \
+    >/dev/null
+
+# Revoke the obsolete development credential if this volume predates hardening.
+docker compose --env-file .env.local exec -T postgres \
+  psql -U pms -d pms -v ON_ERROR_STOP=1 \
+  -c "delete from public.local_accounts where password_hash = 'scrypt\$1p77HnFzuqve00+SJQ9QFA==\$RgJV2khJMNjWKVcq7fJw6V3a6tCQVcpjDMCeaR1HKxvSeH5zQ+OzJif0CmewxalX/WIYJMyv81Z/cbK+lHAfMQ==';" \
+  >/dev/null
+
+echo "Waiting for http://localhost:3002/..."
+for attempt in {1..60}; do
+  if curl --fail --silent --show-error --max-time 5 \
+    http://localhost:3002/ >/dev/null 2>&1; then
+    echo "PMS is ready at http://localhost:3002/"
+    exit 0
+  fi
+  if [[ "$attempt" -eq 60 ]]; then
+    docker compose --env-file .env.local logs --tail=120 web >&2
+    echo "The web application did not become ready on port 3002." >&2
+    exit 1
+  fi
+  sleep 1
+done
