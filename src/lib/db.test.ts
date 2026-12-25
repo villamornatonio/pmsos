@@ -55,6 +55,23 @@ describe("isLocalDatabaseConfigured", () => {
     expect(result).toContain(":6543/postgres");
   });
 
+  it("encodes raw percent signs in Supabase passwords", () => {
+    const result = transactionPoolConnectionString(
+      "postgresql://user:%password^value@aws-1.pooler.supabase.com:5432/postgres",
+    );
+
+    expect(result).toContain("%25password%5Evalue");
+  });
+
+  it("does not double-encode Supabase password characters", () => {
+    const result = transactionPoolConnectionString(
+      "postgresql://user:%25password%5Evalue@aws-1.pooler.supabase.com:5432/postgres",
+    );
+
+    expect(result).toContain("%25password%5Evalue");
+    expect(result).not.toContain("%2525");
+  });
+
   it("preserves non-Supabase connection strings", () => {
     const value = "postgresql://user:password@localhost:5432/pms";
 

@@ -47,6 +47,10 @@ export function transactionPoolConnectionString(
       url.hostname.startsWith("aws-") &&
       url.hostname.endsWith(".pooler.supabase.com")
     ) {
+      url.password = url.password.replace(
+        /%(?![0-9A-Fa-f]{2})/g,
+        "%25",
+      );
       url.port = "6543";
       url.searchParams.set("pgbouncer", "true");
       url.searchParams.delete("sslmode");
