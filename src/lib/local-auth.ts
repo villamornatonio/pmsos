@@ -1,4 +1,10 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from "node:crypto";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
 import { query, withTransaction } from "@/lib/db";
@@ -88,6 +94,7 @@ export async function setupLocalAdmin(
   const passwordHash = await createLocalPasswordHash(password);
   const normalizedEmail = email.trim().toLowerCase();
   return withTransaction(async (client) => {
+    await client.query("select pg_advisory_xact_lock(6102027)");
     const existingAccounts = await client.query<{ count: number }>(
       "select count(*)::int count from local_accounts",
     );
@@ -104,8 +111,21 @@ export async function setupLocalAdmin(
        order by p.created_at
        limit 1`,
     );
-    const userId = admin.rows[0]?.id;
-    if (!userId) throw new Error("No initial administrator profile was found.");
+    let userId = admin.rows[0]?.id;
+    if (!userId) {
+      const created = await client.query<{ id: string }>(
+        `insert into auth.users(id, email, raw_user_meta_data)
+         values ($1::uuid, $2, jsonb_build_object('full_name', $3))
+         returning id`,
+        [randomUUID(), normalizedEmail, fullName.trim()],
+      );
+      userId = created.rows[0].id;
+      await client.query(
+        `insert into user_roles(user_id, role_id)
+         select $1, id from roles where code = 'ADMIN'`,
+        [userId],
+      );
+    }
 
     await client.query(
       `update profiles

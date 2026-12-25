@@ -5,20 +5,22 @@ declare global {
 }
 
 export function isLocalDatabaseConfigured(): boolean {
-  return (
-    process.env.LOCAL_DATABASE === "true" &&
-    Boolean(process.env.DATABASE_URL)
-  );
+  return Boolean(process.env.DATABASE_URL ?? process.env.DB_URL);
 }
 
 export function getPool(): Pool {
-  if (!process.env.DATABASE_URL) {
-    throw new Error("DATABASE_URL is not configured.");
+  const connectionString = process.env.DATABASE_URL ?? process.env.DB_URL;
+  if (!connectionString) {
+    throw new Error("DATABASE_URL or DB_URL is not configured.");
   }
 
   if (!global.pmsPool) {
     global.pmsPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString,
+      ssl:
+        process.env.DB_SSLMODE === "require"
+          ? { rejectUnauthorized: false }
+          : undefined,
       max: 10,
     });
     global.pmsPool.on("error", (error) => {
