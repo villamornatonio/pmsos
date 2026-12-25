@@ -23,10 +23,13 @@ export function getPool(): Pool {
         process.env.DB_SSLMODE === "require"
           ? { rejectUnauthorized: false }
           : undefined,
-      max: 1,
+      max: Math.max(
+        1,
+        Math.min(3, Number(process.env.DATABASE_POOL_SIZE) || 3),
+      ),
       min: 0,
-      idleTimeoutMillis: 10_000,
-      connectionTimeoutMillis: 10_000,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 8_000,
       allowExitOnIdle: true,
     });
     global.pmsPool.on("error", (error) => {

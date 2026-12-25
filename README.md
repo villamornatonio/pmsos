@@ -157,7 +157,8 @@ PMS_TEST_DATABASE_URL="$DATABASE_URL" npm run test
 7. Do not set `DATABASE_URL` or `DB_URL` in the managed Supabase Auth deployment.
 8. For direct Supabase PostgreSQL connections, the app automatically switches
    the session-pooler port `5432` to the transaction-pooler port `6543` and uses
-   one idle-closing connection per serverless instance.
+   a maximum of three idle-closing connections per serverless instance.
+   `DATABASE_POOL_SIZE` can reduce this to one or two on smaller Supabase plans.
 
 ## Docker
 
