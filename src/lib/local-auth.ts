@@ -115,14 +115,18 @@ export async function setupLocalAdmin(
     if (!userId) {
       const created = await client.query<{ id: string }>(
         `insert into auth.users(id, email, raw_user_meta_data)
-         values ($1::uuid, $2, jsonb_build_object('full_name', $3))
+         values (
+           $1::uuid,
+           $2::text,
+           jsonb_build_object('full_name', $3::text)
+         )
          returning id`,
         [randomUUID(), normalizedEmail, fullName.trim()],
       );
       userId = created.rows[0].id;
       await client.query(
         `insert into user_roles(user_id, role_id)
-         select $1, id from roles where code = 'ADMIN'`,
+         select $1::uuid, id from roles where code = 'ADMIN'`,
         [userId],
       );
     }
