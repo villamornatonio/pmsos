@@ -39,7 +39,11 @@ export function ModulePage({
           <p>{config.description}</p>
         </div>
         <div className="heading-actions">
-          <Link href={`/api/reports?section=${config.slug}`} className="button">
+          <Link
+            href={`/api/reports?section=${config.slug}`}
+            prefetch={false}
+            className="button"
+          >
             <Download />
             Export
           </Link>
@@ -336,7 +340,11 @@ export function ModulePage({
               </div>
             ) : null
           ) : config.slug === "reports" ? (
-            <Link href="/api/reports?report=inventory-movements&format=xlsx" className="button primary">
+            <Link
+              href="/api/reports?report=inventory-movements&format=xlsx"
+              prefetch={false}
+              className="button primary"
+            >
               <Download /> Quick Excel export
             </Link>
           ) : config.slug === "warehouse" ? (

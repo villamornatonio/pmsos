@@ -224,7 +224,11 @@ export function OperationsDashboard({
           </p>
         </div>
         <div className="heading-actions">
-          <Link href="/api/reports?section=job-orders" className="button">
+          <Link
+            href="/api/reports?section=job-orders"
+            prefetch={false}
+            className="button"
+          >
             <FileDown />
             Export report
           </Link>
