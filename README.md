@@ -155,6 +155,9 @@ PMS_TEST_DATABASE_URL="$DATABASE_URL" npm run test
 5. Deploy the repository; no persistent local filesystem is required.
 6. Never expose `SUPABASE_SERVICE_ROLE_KEY` with a `NEXT_PUBLIC_` prefix.
 7. Do not set `DATABASE_URL` or `DB_URL` in the managed Supabase Auth deployment.
+8. For direct Supabase PostgreSQL connections, the app automatically switches
+   the session-pooler port `5432` to the transaction-pooler port `6543` and uses
+   one idle-closing connection per serverless instance.
 
 ## Docker
 

@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { isLocalDatabaseConfigured } from "@/lib/db";
+import {
+  isLocalDatabaseConfigured,
+  transactionPoolConnectionString,
+} from "@/lib/db";
 
 const originalLocalDatabase = process.env.LOCAL_DATABASE;
 const originalDatabaseUrl = process.env.DATABASE_URL;
@@ -31,6 +34,21 @@ describe("isLocalDatabaseConfigured", () => {
     delete process.env.DB_URL;
 
     expect(isLocalDatabaseConfigured()).toBe(false);
+  });
+
+  it("uses Supabase transaction pooling for serverless connections", () => {
+    const result = transactionPoolConnectionString(
+      "postgresql://user:password@aws-0-example.pooler.supabase.com:5432/postgres?sslmode=require",
+    );
+
+    expect(result).toContain(":6543/postgres");
+    expect(result).toContain("pgbouncer=true");
+  });
+
+  it("preserves non-Supabase connection strings", () => {
+    const value = "postgresql://user:password@localhost:5432/pms";
+
+    expect(transactionPoolConnectionString(value)).toBe(value);
   });
 });
 

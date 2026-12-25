@@ -9,7 +9,9 @@ export function isLocalDatabaseConfigured(): boolean {
 }
 
 export function getPool(): Pool {
-  const connectionString = process.env.DATABASE_URL ?? process.env.DB_URL;
+  const connectionString = transactionPoolConnectionString(
+    process.env.DATABASE_URL ?? process.env.DB_URL,
+  );
   if (!connectionString) {
     throw new Error("DATABASE_URL or DB_URL is not configured.");
   }
@@ -21,7 +23,11 @@ export function getPool(): Pool {
         process.env.DB_SSLMODE === "require"
           ? { rejectUnauthorized: false }
           : undefined,
-      max: 10,
+      max: 1,
+      min: 0,
+      idleTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 10_000,
+      allowExitOnIdle: true,
     });
     global.pmsPool.on("error", (error) => {
       console.error("Unexpected Postgres pool error:", error.message);
@@ -29,6 +35,25 @@ export function getPool(): Pool {
   }
 
   return global.pmsPool;
+}
+
+export function transactionPoolConnectionString(
+  value: string | undefined,
+): string | undefined {
+  if (!value) return value;
+  try {
+    const url = new URL(value);
+    if (
+      url.hostname.startsWith("aws-") &&
+      url.hostname.endsWith(".pooler.supabase.com")
+    ) {
+      url.port = "6543";
+      url.searchParams.set("pgbouncer", "true");
+    }
+    return url.toString();
+  } catch {
+    return value;
+  }
 }
 
 export async function query<T extends QueryResultRow>(
