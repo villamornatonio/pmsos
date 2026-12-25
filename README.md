@@ -71,7 +71,9 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000`. With `DATABASE_URL` configured, server components and operational actions use the local PostgreSQL database. Without it, the application displays its explicitly labeled visual seed fallback.
+Open `http://localhost:3000`. Set both `LOCAL_DATABASE=true` and `DATABASE_URL`
+to use the local PostgreSQL database. `DATABASE_URL` by itself does not change
+the authentication mode; hosted deployments remain in managed Supabase mode.
 
 ## Local Postgres with operational data
 
@@ -83,7 +85,7 @@ npm run dev
 ```
 
 When `./start` has generated `.env.local`, the local connection uses the
-`DATABASE_URL` from that file. The repository example deliberately does not
+`LOCAL_DATABASE=true` and `DATABASE_URL` from that file. The repository example deliberately does not
 contain a usable database password:
 
 ```text
@@ -152,6 +154,7 @@ PMS_TEST_DATABASE_URL="$DATABASE_URL" npm run test
 4. Set the production auth redirect URL to the Vercel domain.
 5. Deploy the repository; no persistent local filesystem is required.
 6. Never expose `SUPABASE_SERVICE_ROLE_KEY` with a `NEXT_PUBLIC_` prefix.
+7. Do not set `LOCAL_DATABASE=true` or `DATABASE_URL` in the managed deployment.
 
 ## Docker
 

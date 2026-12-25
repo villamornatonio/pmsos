@@ -5,7 +5,10 @@ declare global {
 }
 
 export function isLocalDatabaseConfigured(): boolean {
-  return Boolean(process.env.DATABASE_URL);
+  return (
+    process.env.LOCAL_DATABASE === "true" &&
+    Boolean(process.env.DATABASE_URL)
+  );
 }
 
 export function getPool(): Pool {

@@ -40,6 +40,7 @@ if [[ -z "$database_password" ||
   set_env POSTGRES_DB pms
   set_env POSTGRES_USER pms
   set_env POSTGRES_PASSWORD "$database_password"
+  set_env LOCAL_DATABASE true
   set_env DATABASE_URL "postgresql://pms:${database_password}@localhost:5434/pms"
   echo "Generated a unique local PostgreSQL password."
 fi
