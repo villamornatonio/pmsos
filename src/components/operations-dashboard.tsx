@@ -140,6 +140,7 @@ export function OperationsDashboard({
   );
 
   const productionTrend = data.productionTrend ?? [];
+  const orderedProductionTrend = [...productionTrend].reverse();
   const recentActivity = data.recentActivity ?? [];
   const shiftNames = ["Morning", "Afternoon", "Night"];
   const chartMaximum = Math.max(
@@ -153,8 +154,7 @@ export function OperationsDashboard({
     0,
   );
   const today = productionTrend.find((day) => day.label === "Today");
-  const previousDayPacked =
-    productionTrend.find((day) => day.label !== "Today")?.packedKg ?? 0;
+  const previousDayPacked = orderedProductionTrend[1]?.packedKg ?? 0;
   const packedChange =
     previousDayPacked > 0
       ? (((today?.packedKg ?? data.metrics.packedTodayKg) - previousDayPacked) /
@@ -409,15 +409,7 @@ export function OperationsDashboard({
                 </div>
               </div>
               <div className="bar-chart" aria-label="Seven day production chart">
-                {[...productionTrend]
-                  .sort((left, right) =>
-                    left.label === "Today"
-                      ? -1
-                      : right.label === "Today"
-                        ? 1
-                        : 0,
-                  )
-                  .map((day) => (
+                {orderedProductionTrend.map((day) => (
                   <div className="bar-group" key={day.label}>
                     <div className="shift-bars">
                       {shiftNames.map((shiftName, index) => {
@@ -455,7 +447,7 @@ export function OperationsDashboard({
                 ))}
               </div>
               <div className="chart-labels">
-                {productionTrend.map((day) => (
+                {orderedProductionTrend.map((day) => (
                   <span key={day.label}>{day.label}</span>
                 ))}
               </div>
@@ -463,7 +455,7 @@ export function OperationsDashboard({
             <details className="shift-breakdown">
               <summary>Shift completion details</summary>
               <div className="shift-breakdown-grid">
-                {productionTrend.map((day) => (
+                {orderedProductionTrend.map((day) => (
                   <div className="shift-day" key={day.label}>
                     <strong>{day.label}</strong>
                     <div>
