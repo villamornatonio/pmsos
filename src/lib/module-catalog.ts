@@ -7,6 +7,11 @@ export interface ModuleConfig {
   metrics: Array<{ label: string; value: string; note: string }>;
   columns: string[];
   rows: string[][];
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+  };
   notice: string;
   dataSource?: "demo" | "postgres" | "supabase";
 }

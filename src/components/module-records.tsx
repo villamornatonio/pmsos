@@ -22,9 +22,7 @@ export function ModuleRecords({
   jobOrders?: JobOrder[];
   jobOrderOptions?: JobOrderActionOptions | null;
 }) {
-  const pageSize = 25;
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
   const [status, setStatus] = useState(
     config.slug === "inventory" ? "active" : "all",
   );
@@ -67,15 +65,22 @@ export function ModuleRecords({
         row[containerTypeIndex] === containerType;
       return matchesSearch && matchesStatus && matchesProduct && matchesBay && matchesType;
     });
-  const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize));
-  const currentPage = Math.min(page, pageCount);
-  const pageRows = filteredRows.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
+  const pagination = config.pagination;
+  const pageCount = Math.max(
+    1,
+    Math.ceil((pagination?.total ?? filteredRows.length) /
+      (pagination?.pageSize ?? 1)),
   );
+  const currentPage = pagination?.page ?? 1;
+  const pageRows = pagination ? filteredRows : filteredRows.slice(0, 25);
   const firstVisible =
-    filteredRows.length === 0 ? 0 : (currentPage - 1) * pageSize + 1;
-  const lastVisible = Math.min(currentPage * pageSize, filteredRows.length);
+    (pagination?.total ?? filteredRows.length) === 0
+      ? 0
+      : (currentPage - 1) * (pagination?.pageSize ?? 25) + 1;
+  const lastVisible = Math.min(
+    currentPage * (pagination?.pageSize ?? 25),
+    pagination?.total ?? filteredRows.length,
+  );
   const filtersActive =
     Boolean(search) ||
     (productFilter &&
@@ -98,7 +103,7 @@ export function ModuleRecords({
           </p>
         </div>
         <span className="record-count">
-          {filteredRows.length} records
+          {pagination?.total ?? filteredRows.length} records
         </span>
       </div>
       <div className="table-toolbar">
@@ -108,7 +113,6 @@ export function ModuleRecords({
             value={search}
             onChange={(event) => {
               setSearch(event.target.value);
-              setPage(1);
             }}
             placeholder={`Search ${config.title.toLowerCase()}`}
             aria-label={`Search ${config.title}`}
@@ -122,7 +126,6 @@ export function ModuleRecords({
                 value={status}
                 onChange={(event) => {
                   setStatus(event.target.value);
-                  setPage(1);
                 }}
               >
                 <option value="active">Active stock (default)</option>
@@ -138,7 +141,6 @@ export function ModuleRecords({
                 value={product}
                 onChange={(event) => {
                   setProduct(event.target.value);
-                  setPage(1);
                 }}
               >
                 <option value="all">All products</option>
@@ -153,7 +155,6 @@ export function ModuleRecords({
                 value={bay}
                 onChange={(event) => {
                   setBay(event.target.value);
-                  setPage(1);
                 }}
               >
                 <option value="all">All bays</option>
@@ -168,7 +169,6 @@ export function ModuleRecords({
                 value={containerType}
                 onChange={(event) => {
                   setContainerType(event.target.value);
-                  setPage(1);
                 }}
               >
                 <option value="all">All types</option>
@@ -187,7 +187,6 @@ export function ModuleRecords({
                   setProduct("all");
                   setBay("all");
                   setContainerType("all");
-                  setPage(1);
                 }}
               >
                 <X /> Reset
@@ -273,33 +272,50 @@ export function ModuleRecords({
       {filteredRows.length === 0 && (
         <div className="empty-state">No records match the current search.</div>
       )}
-      {filteredRows.length > 0 && (
+      {pagination && filteredRows.length > 0 && (
         <div className="table-pagination" aria-label="Table pagination">
           <span>
-            Showing {firstVisible}-{lastVisible} of {filteredRows.length}
+            Showing {firstVisible}-{lastVisible} of{" "}
+            {pagination?.total ?? filteredRows.length}
           </span>
           <div>
-            <button
+            {pagination && currentPage > 1 ? (
+              <Link
+                className="button"
+                href={`/${config.slug}?page=${currentPage - 1}`}
+                prefetch={false}
+              >
+                Previous
+              </Link>
+            ) : (
+              <button
               className="button"
               type="button"
-              disabled={currentPage <= 1}
-              onClick={() => setPage((value) => Math.max(1, value - 1))}
-            >
-              Previous
-            </button>
+                disabled
+              >
+                Previous
+              </button>
+            )}
             <span>
               Page {currentPage} of {pageCount}
             </span>
-            <button
+            {pagination && currentPage < pageCount ? (
+              <Link
+                className="button"
+                href={`/${config.slug}?page=${currentPage + 1}`}
+                prefetch={false}
+              >
+                Next
+              </Link>
+            ) : (
+              <button
               className="button"
               type="button"
-              disabled={currentPage >= pageCount}
-              onClick={() =>
-                setPage((value) => Math.min(pageCount, value + 1))
-              }
-            >
-              Next
-            </button>
+                disabled
+              >
+                Next
+              </button>
+            )}
           </div>
         </div>
       )}

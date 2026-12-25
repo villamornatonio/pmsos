@@ -6,7 +6,14 @@ import {
 } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 
-export async function getModuleData(section: string): Promise<ModuleConfig | null> {
+const modulePageSize = 25;
+
+export async function getModuleData(
+  section: string,
+  page = 1,
+): Promise<ModuleConfig | null> {
+  const normalizedPage = Math.max(1, Math.floor(page));
+  const offset = (normalizedPage - 1) * modulePageSize;
   const base = moduleCatalog[section];
   if (!base) return null;
   if (!isLocalDatabaseConfigured()) {
@@ -32,28 +39,28 @@ export async function getModuleData(section: string): Promise<ModuleConfig | nul
     let config: ModuleConfig;
     switch (section) {
       case "job-orders":
-        config = await loadJobOrders(base);
+        config = await loadJobOrders(base, normalizedPage, offset);
         break;
       case "production":
-        config = await loadProduction(base);
+        config = await loadProduction(base, normalizedPage, offset);
         break;
       case "warehouse":
-        config = await loadWarehouse(base);
+        config = await loadWarehouse(base, normalizedPage, offset);
         break;
       case "inventory":
-        config = await loadInventory(base);
+        config = await loadInventory(base, normalizedPage, offset);
         break;
       case "packaging":
-        config = await loadPackaging(base);
+        config = await loadPackaging(base, normalizedPage, offset);
         break;
       case "quality-control":
-        config = await loadQualityControl(base);
+        config = await loadQualityControl(base, normalizedPage, offset);
         break;
       case "reports":
         config = await loadReports(base);
         break;
       case "users":
-        config = await loadUsers(base);
+        config = await loadUsers(base, normalizedPage, offset);
         break;
       case "settings":
         config = await loadSettings(base);
@@ -510,7 +517,11 @@ type Supabase = NonNullable<
       return count ?? 0;
     }
 
-async function loadJobOrders(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadJobOrders(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const [rows, summary] = await Promise.all([
     query<{
       job_number: string;
@@ -521,20 +532,22 @@ async function loadJobOrders(base: ModuleConfig): Promise<ModuleConfig> {
       progress: string;
       priority: string;
       status: string;
+      total_count: number;
     }>(`
       select jo.order_number as job_number, p.name product_name,
         dashboard.qc_name, dashboard.current_shift,
         jo.required_kg as required_weight_kg,
         least(100, round(coalesce(sum(ps.packed_kg), 0) / jo.required_kg * 100, 1)) progress,
-        jo.priority, initcap(replace(jo.status::text, '_', ' ')) status
+        jo.priority, initcap(replace(jo.status::text, '_', ' ')) status,
+        count(*) over()::int total_count
       from job_orders jo
       join products p on p.id = jo.product_id
       left join job_order_dashboard dashboard on dashboard.id = jo.id
       left join production_sessions ps on ps.job_order_id = jo.id
       group by jo.id, p.name, dashboard.qc_name, dashboard.current_shift
       order by jo.created_at desc
-      limit 500
-    `),
+      limit $1 offset $2
+    `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
       select
         count(*) filter (        where status not in ('COMPLETED','CANCELLED')) active,
@@ -565,10 +578,15 @@ async function loadJobOrders(base: ModuleConfig): Promise<ModuleConfig> {
       row.priority,
       row.status,
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
-async function loadProduction(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadProduction(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const [rows, summary] = await Promise.all([
     query<{
       session_number: string;
@@ -577,17 +595,19 @@ async function loadProduction(base: ModuleConfig): Promise<ModuleConfig> {
       qc_name: string;
       packed_kg: string;
       status: string;
+      total_count: number;
     }>(`
       select ps.session_number, jo.order_number as job_number, s.name as shift_name,
         pr.full_name qc_name, ps.packed_kg,
-        initcap(replace(ps.status, '_', ' ')) status
+        initcap(replace(ps.status, '_', ' ')) status,
+        count(*) over()::int total_count
       from production_sessions ps
       join job_orders jo on jo.id = ps.job_order_id
       join shifts s on s.id = ps.shift_id
       left join profiles pr on pr.id = ps.qc_user_id
       order by ps.production_date desc, ps.started_at desc
-      limit 500
-    `),
+      limit $1 offset $2
+    `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
       select
         dm.packed_today_kg packed,
@@ -614,10 +634,15 @@ async function loadProduction(base: ModuleConfig): Promise<ModuleConfig> {
       `${number(row.packed_kg)} kg`,
       row.status,
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
-async function loadWarehouse(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadWarehouse(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const [rows, summary] = await Promise.all([
     query<{
       container_id: string;
@@ -627,18 +652,20 @@ async function loadWarehouse(base: ModuleConfig): Promise<ModuleConfig> {
       container_type: string;
       current_weight_kg: string;
       status: string;
+      total_count: number;
     }>(`
       select ic.container_id, p.name product_name, pb.batch_number,
         wb.name bay_name, ct.name container_type, ic.current_weight_kg,
-        initcap(replace(ic.status::text, '_', ' ')) status
+        initcap(replace(ic.status::text, '_', ' ')) status,
+        count(*) over()::int total_count
       from inventory_containers ic
       join products p on p.id = ic.product_id
       join processing_batches pb on pb.id = ic.batch_id
       left join warehouse_bays wb on wb.id = ic.bay_id
       join container_types ct on ct.id = ic.container_type_id
       order by wb.bay_number nulls last, ic.container_id
-      limit 500
-    `),
+      limit $1 offset $2
+    `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
       select
         available_weight_kg available,
@@ -666,10 +693,15 @@ async function loadWarehouse(base: ModuleConfig): Promise<ModuleConfig> {
       `${number(row.current_weight_kg)} kg`,
       row.status,
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
-async function loadInventory(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadInventory(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const [rows, summary] = await Promise.all([
     query<{
       container_id: string;
@@ -679,18 +711,20 @@ async function loadInventory(base: ModuleConfig): Promise<ModuleConfig> {
       container_type: string;
       current_weight_kg: string;
       status: string;
+      total_count: number;
     }>(`
       select ic.container_id, p.name product_name, pb.batch_number,
         wb.name bay_name, ct.name container_type, ic.current_weight_kg,
-        initcap(replace(ic.status::text, '_', ' ')) status
+        initcap(replace(ic.status::text, '_', ' ')) status,
+        count(*) over()::int total_count
       from inventory_containers ic
       join products p on p.id = ic.product_id
       join processing_batches pb on pb.id = ic.batch_id
       left join warehouse_bays wb on wb.id = ic.bay_id
       join container_types ct on ct.id = ic.container_type_id
       order by ic.created_at desc
-      limit 500
-    `),
+      limit $1 offset $2
+    `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
       select
         (select available_weight_kg from operations_inventory_snapshot) available,
@@ -718,28 +752,36 @@ async function loadInventory(base: ModuleConfig): Promise<ModuleConfig> {
       `${number(row.current_weight_kg)} kg`,
       row.status,
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
-async function loadPackaging(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadPackaging(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const result = await query<{
     sku: string;
     name: string;
     available_quantity: string;
     minimum_stock: string;
     reserved: string;
+    total_count: number;
   }>(`
     select pm.sku, pm.name, coalesce(pi.quantity, 0) available_quantity, pm.minimum_stock,
     coalesce(sum(jop.required_quantity) filter (
       where jo.status not in ('COMPLETED', 'CANCELLED')
-    ), 0) reserved
+    ), 0) reserved,
+    count(*) over()::int total_count
     from packaging_materials pm
     left join packaging_inventory pi on pi.material_id = pm.id
     left join job_order_packaging jop on jop.material_id = pm.id
     left join job_orders jo on jo.id = jop.job_order_id
     group by pm.id, pi.quantity
     order by pm.name
-  `);
+    limit $1 offset $2
+  `, [modulePageSize, offset]);
   const lowStock = result.rows.filter(
     (row) => Number(row.available_quantity) < Number(row.minimum_stock),
   ).length;
@@ -767,10 +809,15 @@ async function loadPackaging(base: ModuleConfig): Promise<ModuleConfig> {
         low ? "Low Stock" : "Healthy",
       ];
     }),
+    pagination: pagination(page, result.rows[0]?.total_count ?? 0),
   };
 }
 
-async function loadQualityControl(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadQualityControl(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const [rows, summary] = await Promise.all([
     query<{
       session_number: string;
@@ -781,19 +828,21 @@ async function loadQualityControl(base: ModuleConfig): Promise<ModuleConfig> {
       status: string;
       packed_kg: string;
       correction_count: number;
+      total_count: number;
     }>(`
       select ps.session_number, jo.order_number as job_number, s.name as shift_name,
         ps.packed_kg, ps.unexplained_variance_kg as variance_kg, pr.full_name qc_name,
         (select count(*)::int from qc_record_corrections c where c.production_session_id = ps.id) correction_count,
-        case when qs.id is null then 'Review' else 'Signed' end status
+        case when qs.id is null then 'Review' else 'Signed' end status,
+        count(*) over()::int total_count
       from production_sessions ps
       join job_orders jo on jo.id = ps.job_order_id
       join shifts s on s.id = ps.shift_id
       left join profiles pr on pr.id = ps.qc_user_id
       left join qc_shift_signoffs qs on qs.production_session_id = ps.id
       order by ps.production_date desc
-      limit 500
-    `),
+      limit $1 offset $2
+    `, [modulePageSize, offset]),
     query<Record<string, number | string>>(`
       select
         (select count(*) from job_orders where status = 'QC_PENDING') qc_pending,
@@ -823,6 +872,7 @@ async function loadQualityControl(base: ModuleConfig): Promise<ModuleConfig> {
       row.status,
       String(row.correction_count),
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
@@ -891,24 +941,30 @@ async function loadReports(base: ModuleConfig): Promise<ModuleConfig> {
   };
 }
 
-async function loadUsers(base: ModuleConfig): Promise<ModuleConfig> {
+async function loadUsers(
+  base: ModuleConfig,
+  page: number,
+  offset: number,
+): Promise<ModuleConfig> {
   const rows = await query<{
     id: string;
     full_name: string;
     email: string;
     role: string;
     active: boolean;
+    total_count: number;
   }>(`
     select p.id, p.full_name, p.email,
       string_agg(r.code, ', ') role,
-      p.active
+      p.active,
+      count(*) over()::int total_count
     from profiles p
     left join user_roles ur on ur.user_id = p.id
     left join roles r on r.id = ur.role_id
     group by p.id
     order by p.created_at
-    limit 500
-  `);
+    limit $1 offset $2
+  `, [modulePageSize, offset]);
   return {
     ...base,
     metrics: metrics(base, [
@@ -926,6 +982,7 @@ async function loadUsers(base: ModuleConfig): Promise<ModuleConfig> {
       "Database-backed",
       row.email,
     ]),
+    pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
   };
 }
 
@@ -1018,6 +1075,17 @@ function metrics(
     value: String(value ?? 0),
     note,
   }));
+}
+
+function pagination(
+  page: number,
+  total: number,
+): NonNullable<ModuleConfig["pagination"]> {
+  return {
+    page,
+    pageSize: modulePageSize,
+    total,
+  };
 }
 
 function number(value: string | number): string {

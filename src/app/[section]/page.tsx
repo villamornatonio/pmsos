@@ -16,10 +16,13 @@ export function generateStaticParams() {
 
 export default async function SectionPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ section: string }>;
+  searchParams: Promise<{ page?: string }>;
 }) {
   const { section } = await params;
+  const page = Number((await searchParams).page ?? "1");
   const user = await getCurrentUser();
   if (!user) {
     redirect("/login");
@@ -27,7 +30,7 @@ export default async function SectionPage({
   if (!canAccessSection(user, section)) {
     redirect("/");
   }
-  const configPromise = getModuleData(section);
+  const configPromise = getModuleData(section, Number.isFinite(page) ? page : 1);
   const needsJobOrderOptions = section === "job-orders";
   const needsInventoryOptions = [
     "inventory",
