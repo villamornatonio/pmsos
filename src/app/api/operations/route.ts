@@ -8,6 +8,7 @@ import {
 } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/current-user";
 import { createLocalPasswordHash } from "@/lib/local-auth";
+import { setTransactionUser } from "@/lib/database-user";
 
 export const runtime = "nodejs";
 
@@ -96,9 +97,7 @@ async function postLocalOperation(
 ) {
   try {
     const result = await withTransaction(async (client) => {
-      await client.query("select set_config('app.current_user_id', $1, true)", [
-        userId,
-      ]);
+      await setTransactionUser(client, userId);
       if (section === "users") {
         if (action === "invite") {
           const roleCode = requiredText(payload.role, "role").toUpperCase();

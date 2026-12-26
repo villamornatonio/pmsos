@@ -7,6 +7,7 @@ import {
   parseImportFile,
   type ImportSection,
 } from "@/lib/bulk-import";
+import { setTransactionUser } from "@/lib/database-user";
 
 export const runtime = "nodejs";
 const maxMultipartBodyBytes = 6 * 1024 * 1024;
@@ -49,9 +50,7 @@ export async function POST(request: Request) {
 
     if (isLocalDatabaseConfigured()) {
       result = await withTransaction(async (client) => {
-        await client.query("select set_config('app.current_user_id', $1, true)", [
-          user.id,
-        ]);
+        await setTransactionUser(client, user.id);
         const imported = await client.query<{ result: Record<string, unknown> }>(
           "select bulk_import_operational_rows($1, $2::jsonb, $3) result",
           [section, JSON.stringify(rows), operationKey],

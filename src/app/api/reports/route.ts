@@ -6,6 +6,7 @@ import {
 } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/current-user";
 import { safeSpreadsheetText } from "@/lib/spreadsheet-export";
+import { setTransactionUser } from "@/lib/database-user";
 import {
   enforceReportRowLimit,
   reportRowLimit,
@@ -89,9 +90,7 @@ async function getLocalReport(
   userId: string,
 ) {
   return withTransaction(async (client) => {
-    await client.query("select set_config('app.current_user_id', $1, true)", [
-      userId,
-    ]);
+    await setTransactionUser(client, userId);
     const result = await client.query<{ row_data: Record<string, unknown> }>(
       `select *
        from export_operational_report($1, $2::date, $3::date, $4)
