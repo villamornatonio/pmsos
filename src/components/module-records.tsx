@@ -9,19 +9,24 @@ import type { JobOrder } from "@/lib/types";
 import type { JobOrderActionOptions } from "@/lib/data/job-order-actions";
 import { ModuleActionButton } from "@/components/module-action-button";
 import { PalletLabelButton } from "@/components/pallet-label-button";
+import type { InventoryActionOptions } from "@/lib/data/inventory-actions";
 
 export function ModuleRecords({
   config,
   isAdmin = false,
+  canEditInventory = false,
   canCorrectQc = false,
   jobOrders = [],
   jobOrderOptions = null,
+  inventoryOptions = null,
 }: {
   config: ModuleConfig;
   isAdmin?: boolean;
+  canEditInventory?: boolean;
   canCorrectQc?: boolean;
   jobOrders?: JobOrder[];
   jobOrderOptions?: JobOrderActionOptions | null;
+  inventoryOptions?: InventoryActionOptions | null;
 }) {
   const router = useRouter();
   const [search, setSearch] = useState(config.query?.search ?? "");
@@ -313,6 +318,7 @@ export function ModuleRecords({
                 <th key={column}>{column}</th>
               ))}
               {config.slug === "job-orders" && <th>Actions</th>}
+              {canEditInventory && config.slug === "inventory" && <th>Actions</th>}
               {canCorrectQc && config.slug === "quality-control" && <th>Actions</th>}
             </tr>
           </thead>
@@ -349,6 +355,28 @@ export function ModuleRecords({
                       order={jobOrders.find((item) => item.number === row[0])}
                       options={jobOrderOptions}
                       isAdmin={isAdmin}
+                    />
+                  </td>
+                )}
+                {canEditInventory && config.slug === "inventory" && (
+                  <td className="record-actions">
+                    <ModuleActionButton
+                      section="inventory"
+                      action="edit"
+                      label="Edit"
+                      initialValues={{
+                        container: row[0],
+                        new_container: row[0],
+                        notes: "",
+                      }}
+                      hiddenFields={["container"]}
+                      options={{
+                        bay: inventoryOptions?.bays ?? [],
+                        container_type:
+                          inventoryOptions?.containerTypes ?? [],
+                      }}
+                      help={`Update the identifier or configuration for ${row[0]}. Weight and ledger history remain unchanged.`}
+                      submitLabel="Save container"
                     />
                   </td>
                 )}

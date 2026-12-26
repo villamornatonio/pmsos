@@ -24,6 +24,13 @@ type DependentOptions = {
 };
 
 const fieldSets: Record<string, ActionField[]> = {
+  "inventory:edit": [
+    { name: "container", label: "Current container number" },
+    { name: "new_container", label: "New container number" },
+    { name: "bay", label: "Bay name or number", optional: true },
+    { name: "container_type", label: "Container type", optional: true },
+    { name: "notes", label: "Container notes", multiline: true, optional: true },
+  ],
   "inventory:receive": [
     { name: "container", label: "Container number" },
     { name: "product", label: "Product name" },
@@ -356,7 +363,7 @@ export function ModuleActionButton({
                             : {}),
                         }));
                       }}
-                      required
+                      required={!field.optional}
                     >
                       <option value="" disabled>
                         {optionsFor(field.name)?.length

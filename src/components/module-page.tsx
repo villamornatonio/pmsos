@@ -456,9 +456,11 @@ export function ModulePage({
         <ModuleRecords
           config={config}
           isAdmin={isAdmin}
+          canEditInventory={isAdmin || isWarehouse}
           canCorrectQc={isAdmin || isQc}
           jobOrders={jobOrders}
           jobOrderOptions={jobOrderOptions}
+          inventoryOptions={inventoryOptions}
         />
 
         <aside className="module-aside">

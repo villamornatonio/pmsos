@@ -22,6 +22,7 @@ const allowedActions: Record<string, string[]> = {
     "adjust",
     "return",
     "write-off",
+    "edit",
   ],
   warehouse: ["move"],
   packaging: ["receive", "consume", "issue", "adjust"],
@@ -164,6 +165,99 @@ async function postLocalOperation(
         }
         throw new Error("User invitations are available only with managed Supabase authentication.");
       }
+      if (section === "inventory" && action === "edit") {
+        const existing = await client.query<{
+          id: string;
+          container_id: string;
+          bay_id: string | null;
+          container_type_id: string;
+          notes: string | null;
+        }>(
+          `select id, container_id, bay_id, container_type_id, notes
+           from inventory_containers
+           where container_id = $1
+           for update`,
+          [requiredText(payload.container, "container")],
+        );
+        const container = existing.rows[0];
+        if (!container) throw new Error("Container was not found.");
+
+        const newContainerId = requiredText(
+          payload.new_container,
+          "new container number",
+        );
+        const bayInput = optionalText(payload.bay);
+        const bay = bayInput
+          ? await client.query<{ id: string }>(
+              `select id from warehouse_bays
+               where active
+                 and (bay_number = $1 or lower(name) = lower($1))
+               limit 1`,
+              [bayInput],
+            )
+          : null;
+        if (bayInput && !bay?.rows[0]) {
+          throw new Error("Warehouse bay was not found.");
+        }
+        const typeInput = optionalText(payload.container_type);
+        const containerType = typeInput
+          ? await client.query<{ id: string }>(
+              `select id from container_types
+               where active
+                 and (code = $1 or lower(name) = lower($1))
+               limit 1`,
+              [typeInput],
+            )
+          : null;
+        if (typeInput && !containerType?.rows[0]) {
+          throw new Error("Container type was not found.");
+        }
+
+        const updated = await client.query<{
+          id: string;
+          container_id: string;
+          bay_id: string | null;
+          container_type_id: string;
+          notes: string | null;
+        }>(
+          `update inventory_containers
+           set container_id = $2,
+               bay_id = coalesce($3::uuid, bay_id),
+               container_type_id = coalesce($4::uuid, container_type_id),
+               notes = $5,
+               version = version + 1,
+               updated_at = now()
+           where id = $1
+           returning id, container_id, bay_id, container_type_id, notes`,
+          [
+            container.id,
+            newContainerId,
+            bay?.rows[0]?.id ?? null,
+            containerType?.rows[0]?.id ?? null,
+            optionalText(payload.notes) || container.notes,
+          ],
+        );
+        await client.query(
+          `insert into audit_logs(
+            entity_type, entity_id, action, user_id,
+            before_data, after_data, operation_key
+          ) values (
+            'inventory_container', $1, 'EDIT', $2,
+            $3::jsonb, $4::jsonb, $5
+          )`,
+          [
+            container.id,
+            userId,
+            JSON.stringify(container),
+            JSON.stringify(updated.rows[0]),
+            operationKey,
+          ],
+        );
+        return {
+          message: `Container updated to ${newContainerId}.`,
+          container_id: updated.rows[0].container_id,
+        };
+      }
       const rpc =
         section === "inventory" && action === "receive"
           ? await client.query<{ result: Payload }>(
@@ -231,6 +325,11 @@ async function postManagedOperation(
             p_payload: payload,
             p_operation_key: operationKey,
           })
+        : section === "inventory" && action === "edit"
+          ? await supabase.rpc("edit_inventory_container", {
+              p_payload: payload,
+              p_operation_key: operationKey,
+            })
         : await supabase.rpc("execute_operational_action", {
             p_section: section,
             p_action: action,
@@ -317,6 +416,8 @@ function assertOperationAllowed(
     allowed =
       action === "write-off" || action === "adjust"
         ? has("ADMIN")
+        : action === "edit"
+          ? has("ADMIN", "WAREHOUSE")
         : action === "repack"
           ? has("ADMIN", "WAREHOUSE", "QC")
           : has("ADMIN", "WAREHOUSE");

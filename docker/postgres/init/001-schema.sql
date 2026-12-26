@@ -20,3 +20,4 @@
 \ir /migrations/20261225000002_revoke_initial_admin_claim.sql
 \ir /migrations/20261226000000_security_hardening.sql
 \ir /migrations/20261226000001_settings_records.sql
+\ir /migrations/20261226000002_edit_inventory_container.sql
