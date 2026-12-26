@@ -32,15 +32,20 @@ describe("local login hardening", () => {
   });
 
   it("rejects accounts that have reached the login attempt limit", async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [{ account_attempts: 10, client_attempts: 0 }],
-    });
+    mocks.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ account_attempts: 10, client_attempts: 0 }],
+      });
 
     await expect(
       localLogin("person@example.com", "incorrect-password", "203.0.113.1"),
     ).rejects.toBeInstanceOf(LocalLoginRateLimitError);
 
-    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(mocks.query.mock.calls[0][0]).toContain(
+      "create table if not exists public.local_login_attempts",
+    );
     expect(mocks.withTransaction).not.toHaveBeenCalled();
   });
 
