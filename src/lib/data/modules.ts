@@ -18,6 +18,7 @@ export async function getModuleData(
   page = 1,
   filters: ModuleDataFilters = {},
 ): Promise<ModuleConfig | null> {
+  const normalizedFilters = normalizeModuleFilters(section, filters);
   const normalizedPage = Math.max(1, Math.floor(page));
   const offset = (normalizedPage - 1) * modulePageSize;
   const base = moduleCatalog[section];
@@ -67,7 +68,12 @@ export async function getModuleData(
         config = await loadPackaging(base, normalizedPage, offset);
         break;
       case "quality-control":
-        config = await loadQualityControl(base, normalizedPage, offset);
+        config = await loadQualityControl(
+          base,
+          normalizedPage,
+          offset,
+          normalizedFilters,
+        );
         break;
       case "reports":
         config = await loadReports(base, normalizedPage, filters);
@@ -890,7 +896,9 @@ async function loadQualityControl(
   base: ModuleConfig,
   page: number,
   offset: number,
+  filters: ModuleDataFilters,
 ): Promise<ModuleConfig> {
+  const normalized = normalizedFilters(filters);
   const [rows, summary] = await Promise.all([
     query<{
       session_number: string;
@@ -913,11 +921,15 @@ async function loadQualityControl(
       join shifts s on s.id = ps.shift_id
       left join profiles pr on pr.id = ps.qc_user_id
       left join qc_shift_signoffs qs on qs.production_session_id = ps.id
+      where $3 = 'all'
+        or ($3 = 'attention' and qs.id is null)
+        or ($3 = 'Review' and qs.id is null)
+        or ($3 = 'Signed' and qs.id is not null)
       order by
         case when qs.id is null then 0 else 1 end,
         ps.production_date desc
       limit $1 offset $2
-    `, [modulePageSize, offset]),
+    `, [modulePageSize, offset, normalized.filter]),
     query<Record<string, number | string>>(`
       select
         (select count(*) from job_orders where status = 'QC_PENDING') qc_pending,
@@ -948,6 +960,7 @@ async function loadQualityControl(
       String(row.correction_count),
     ]),
     pagination: pagination(page, rows.rows[0]?.total_count ?? 0),
+    query: normalized,
   };
 }
 
@@ -1146,6 +1159,19 @@ function normalizedFilters(filters: ModuleDataFilters): {
     search: filters.search?.trim() ?? "",
     filter: filters.filter?.trim() || "all",
   };
+}
+
+function normalizeModuleFilters(
+  section: string,
+  filters: ModuleDataFilters,
+): ModuleDataFilters {
+  if (
+    section === "quality-control" &&
+    (!filters.filter || filters.filter === "all")
+  ) {
+    return { ...filters, filter: "attention" };
+  }
+  return filters;
 }
 
 function serverFilterRows(

@@ -4,6 +4,7 @@ import { Search, X } from "lucide-react";
 import { useState } from "react";
 import type { ModuleConfig } from "@/lib/module-catalog";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { JobOrder } from "@/lib/types";
 import type { JobOrderActionOptions } from "@/lib/data/job-order-actions";
 import { ModuleActionButton } from "@/components/module-action-button";
@@ -22,12 +23,15 @@ export function ModuleRecords({
   jobOrders?: JobOrder[];
   jobOrderOptions?: JobOrderActionOptions | null;
 }) {
+  const router = useRouter();
   const [search, setSearch] = useState(config.query?.search ?? "");
   const [status, setStatus] = useState(
     config.slug === "inventory"
       ? "active"
       : config.slug === "quality-control"
-        ? "attention"
+        ? config.query?.filter && config.query.filter !== "all"
+          ? config.query.filter
+          : "attention"
         : "all",
   );
   const [bay, setBay] = useState("all");
@@ -188,13 +192,27 @@ export function ModuleRecords({
           </label>
         )}
         {!serverFiltered && (productFilter || qcFilter) ? (
-          <div className="module-inline-filters">
+          <div
+            className={`module-inline-filters${qcFilter ? " qc-filter-bar" : ""}`}
+          >
             <label>
               <span>Status</span>
               <select
                 value={status}
                 onChange={(event) => {
-                  setStatus(event.target.value);
+                  const nextStatus = event.target.value;
+                  setStatus(nextStatus);
+                  if (qcFilter) {
+                    const params = new URLSearchParams();
+                    if (nextStatus !== "attention") {
+                      params.set("filter", nextStatus);
+                    }
+                    router.push(
+                      params.size
+                        ? `/${config.slug}?${params.toString()}`
+                        : `/${config.slug}`,
+                    );
+                  }
                 }}
               >
                 {qcFilter ? (
@@ -215,6 +233,12 @@ export function ModuleRecords({
                 )}
               </select>
             </label>
+            {qcFilter && status === "attention" && (
+              <span className="qc-attention-badge">
+                Needs attention
+                <small>Unsigned and pending review</small>
+              </span>
+            )}
             {productFilter && (
               <>
                 <label>

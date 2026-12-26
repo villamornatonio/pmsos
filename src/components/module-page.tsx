@@ -446,7 +446,7 @@ export function ModulePage({
             </label>
             <button className="button primary report-download-button" type="submit">
               <Download />
-              Build &amp; download report
+              <span>Build &amp; download report</span>
             </button>
           </form>
         </section>
